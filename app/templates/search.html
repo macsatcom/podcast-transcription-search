@@ -78,12 +78,12 @@
               <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-2 mb-1">
                   <span class="text-2xs text-tertiary" x-text="r.podcast_title"></span>
-                  <span class="badge" :class="r.type === 'fts' ? 'badge-blue' : 'badge-green'" x-text="r.type === 'fts' ? 'Keyword' : 'Semantic'"></span>
+                  <span class="badge" :class="r.type === 'fts' ? 'badge-blue' : 'badge-green'" x-text="r.type === 'fts' ? 'Keyword' : (r.type === 'hybrid' ? 'Keyword + Semantic' : 'Semantic')"></span>
                   <span x-show="r.media_type" class="badge" :class="r.media_type === 'podcast' ? 'badge-green' : 'badge-blue'" x-text="r.media_type"></span>
                 </div>
                 <div class="font-bold truncate" style="font-size:0.875rem;" x-text="r.episode_title"></div>
-                <div class="text-sm text-secondary mt-2 line-clamp-3" style="line-height:1.6;" x-html="r.type === 'fts' ? r.snippet : escapeHtml(r.snippet)"></div><!-- x-html: server-escaped snippet for 'fts' only; everything else via escapeHtml() -->
-                <div class="text-2xs text-tertiary mt-2" x-text="r.type === 'fts' ? 'Match: ' + keyword : 'Relevance: ' + (r.score || 0).toFixed(2)"></div>
+                <div class="text-sm text-secondary mt-2 line-clamp-3" style="line-height:1.6;" x-html="(r.type === 'fts' || r.type === 'hybrid') ? r.snippet : escapeHtml(r.snippet)"></div><!-- x-html: server-escaped FTS snippet for 'fts' and 'hybrid' only; everything else via escapeHtml() -->
+                <div class="text-2xs text-tertiary mt-2" x-text="r.type === 'fts' || (r.type === 'hybrid' && r.score == null) ? 'Match: ' + keyword : 'Relevance: ' + (r.score || 0).toFixed(2)"></div>
               </div>
             </div>
           </a>

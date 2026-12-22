@@ -181,3 +181,47 @@ async def test_fts_punctuation_only_query_returns_empty(client, db_session, q):
     r = await client.get("/api/search", params={"q": q, "mode": "fts"})
     assert r.status_code == 200
     assert r.json()["results"] == []
+
+
+@pytest.mark.asyncio
+async def test_blank_query_returns_empty(client):
+    for q in ["   ", "!!"]:
+        r = await client.get("/api/search", params={"q": q})
+        assert r.status_code == 200 and r.json()["results"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("q", ["!!", "   "])
+async def test_blank_query_skips_embed_call(client, db_session, q):
+    db_session.add(Setting(key="openrouter_api_key", value="test-key"))
+    await db_session.flush()
+    with patch("app.services.searcher.OpenRouterClient") as mock_client_cls:
+        instance = mock_client_cls.return_value
+        instance.__aenter__ = AsyncMock(return_value=instance)
+        instance.__aexit__ = AsyncMock(return_value=None)
+        instance.embed = AsyncMock(return_value=[0.1] * EMBED_DIM)
+        r = await client.get("/api/search", params={"q": q, "nq": q})
+    assert r.status_code == 200 and r.json()["results"] == []
+    instance.embed.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_auto_mode_fuses_both_sides_as_hybrid(client, db_session):
+    vector = [0.1] * EMBED_DIM
+    db_session.add(Setting(key="openrouter_api_key", value="test-key"))
+    await db_session.flush()
+    episode = await _seed_ready_episode(
+        db_session, text_body="a discussion about coffee", embedding=vector, start_time=7.0
+    )
+    with patch("app.services.searcher.OpenRouterClient") as mock_client_cls:
+        instance = mock_client_cls.return_value
+        instance.__aenter__ = AsyncMock(return_value=instance)
+        instance.__aexit__ = AsyncMock(return_value=None)
+        instance.embed = AsyncMock(return_value=vector)
+        r = await client.get("/api/search", params={"q": "coffee"})
+    hit = r.json()["results"][0]
+    assert hit["episode_id"] == str(episode.id)
+    assert hit["type"] == "hybrid"
+    assert "<mark>" in hit["snippet"]
+    assert hit["chunks"][0]["start_time"] == 7.0
+    assert "rrf_score" in hit

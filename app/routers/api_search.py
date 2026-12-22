@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
-from app.services.searcher import search_fts, search_semantic
+from app.services.hybrid import hybrid_search
 
 router = APIRouter(prefix="/api/search", tags=["search"])
 
@@ -24,10 +24,6 @@ async def search(
     return await run_search(db, q, nq, mode, language, pid_list, eid_list, media_type, limit)
 
 
-def _empty_search_response() -> dict:
-    return {"results": [], "total": 0, "threshold": None, "model": None, "candidate_count": 0}
-
-
 async def run_search(
     db: AsyncSession,
     q: str,
@@ -39,41 +35,15 @@ async def run_search(
     media_type: str | None,
     limit: int,
 ) -> dict:
-    """Run FTS/semantic search. pid_list=None means all podcasts; [] means no results."""
-    if pid_list is not None and not pid_list:
-        return _empty_search_response()
-
-    fts_results: list[dict] = []
-    semantic_payload: dict = {"results": [], "threshold": None, "model": None, "candidate_count": 0}
-
-    if q and nq:
-        fts_results = await search_fts(db, q, language, pid_list, eid_list, media_type, limit)
-        semantic_payload = await search_semantic(db, nq, pid_list, eid_list, media_type, limit)
-    elif mode == "fts":
-        fts_results = await search_fts(db, q, language, pid_list, eid_list, media_type, limit)
-    elif mode == "semantic":
-        semantic_payload = await search_semantic(db, q, pid_list, eid_list, media_type, limit)
-    else:
-        fts_results = await search_fts(db, q, language, pid_list, eid_list, media_type, limit)
-        semantic_payload = await search_semantic(db, q, pid_list, eid_list, media_type, limit)
-
-    semantic_results = semantic_payload.get("results", [])
-
-    seen: set[str] = set()
-    results: list[dict] = []
-    # FTS first (preserves the prior ordering contract for keyword-led queries),
-    # then semantic episode aggregations, deduping on episode_id.
-    for r in fts_results + semantic_results:
-        eid = r["episode_id"]
-        if eid in seen:
-            continue
-        seen.add(eid)
-        results.append(r)
-
-    return {
-        "results": results,
-        "total": len(results),
-        "threshold": semantic_payload.get("threshold"),
-        "model": semantic_payload.get("model"),
-        "candidate_count": semantic_payload.get("candidate_count", 0),
-    }
+    """Thin wrapper kept for the portal; pid_list=None means all podcasts, [] means no results."""
+    return await hybrid_search(
+        db,
+        q=q,
+        nq=nq,
+        mode=mode,
+        language=language,
+        podcast_ids=pid_list,
+        episode_ids=eid_list,
+        media_type=media_type,
+        limit=limit,
+    )

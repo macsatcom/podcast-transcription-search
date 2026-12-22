@@ -2,7 +2,7 @@
 
 Usage: python scripts/eval_search.py [--file eval/queries.json] [--k 10] [--label NAME]
 
-Runs each query through the admin search logic (app.routers.api_search.run_search) against
+Runs each query through the admin search logic (app.services.hybrid.hybrid_search) against
 the database in DATABASE_URL, and appends a summary line to eval/results.jsonl.
 """
 
@@ -19,8 +19,8 @@ from sqlalchemy import func, select  # noqa: E402
 
 from app.database import async_session  # noqa: E402
 from app.models.transcript import TranscriptChunk  # noqa: E402
-from app.routers.api_search import run_search  # noqa: E402
 from app.services.eval_metrics import has_placeholder_ids, load_queries, mrr, recall_at_k  # noqa: E402
+from app.services.hybrid import hybrid_search  # noqa: E402
 from app.services.settings_service import get_embedding_model  # noqa: E402
 
 RESULTS_PATH = Path(__file__).resolve().parent.parent / "eval" / "results.jsonl"
@@ -59,7 +59,17 @@ async def main(file: str, k: int, label: str) -> int:
         model = await get_embedding_model(session)
         dims = await _embedding_dims(session, model)
         for q in runnable:
-            payload = await run_search(session, q["query"], "", q["mode"], q["language"], None, None, None, max(k, 20))
+            payload = await hybrid_search(
+                session,
+                q=q["query"],
+                nq="",
+                mode=q["mode"],
+                language=q["language"],
+                podcast_ids=None,
+                episode_ids=None,
+                media_type=None,
+                limit=max(k, 20),
+            )
             ranked = [str(r["episode_id"]) for r in payload["results"]]
             relevant = set(q["relevant_episode_ids"])
             rec = recall_at_k(ranked, relevant, k)
