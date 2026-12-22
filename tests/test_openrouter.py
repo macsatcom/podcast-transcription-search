@@ -37,3 +37,36 @@ async def test_embed():
         result = await client.embed("test-model", "test text")
         assert result == [0.1, 0.2, 0.3]
     await client.close()
+
+
+def _fake_run_failing(created):
+    import subprocess
+
+    def run(args, **kwargs):
+        out = args[-1]
+        if args[0] == "ffmpeg":
+            with open(out, "wb") as f:
+                f.write(b"partial")
+            created.append(out)
+            return subprocess.CompletedProcess(args, 1, b"", b"x" * 1000 + b"Invalid data found")
+        return subprocess.CompletedProcess(args, 0, "60\n", "")
+
+    return run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["_chat_transcribe", "_whisper_transcribe"])
+async def test_ffmpeg_failure_raises_with_stderr_and_cleans_up(tmp_path, method):
+    import os
+
+    src = tmp_path / "ep.mp3"
+    src.write_bytes(b"audio")
+    created: list[str] = []
+    client = OpenRouterClient()
+    client._post = AsyncMock()
+    with patch("subprocess.run", side_effect=_fake_run_failing(created)):
+        with pytest.raises(RuntimeError, match="ffmpeg failed.*Invalid data found") as ei:
+            await getattr(client, method)("m", src)
+    assert len(str(ei.value)) < 700
+    assert created and not any(os.path.exists(p) for p in created)
+    client._post.assert_not_called()

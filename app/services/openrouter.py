@@ -11,6 +11,14 @@ logger = logging.getLogger(__name__)
 _missing_key_warned = False
 
 
+def _check_ffmpeg(proc) -> None:
+    if proc.returncode != 0:
+        err = proc.stderr
+        if isinstance(err, bytes):
+            err = err.decode(errors="replace")
+        raise RuntimeError(f"ffmpeg failed (exit {proc.returncode}): {(err or '')[-500:]}")
+
+
 async def get_api_key(session: AsyncSession | None = None) -> str:
     global _missing_key_warned
     if session is not None:
@@ -78,13 +86,14 @@ class OpenRouterClient:
         work_base = str(Path(audio_path).with_name(uuid.uuid4().hex))
         wav_path = work_base + ".wav"
         try:
-            await asyncio.to_thread(
+            proc = await asyncio.to_thread(
                 lambda: subprocess.run(
                     ["ffmpeg", "-y", "-i", src_path, "-vn", "-ar", "16000", "-ac", "1", "-f", "wav", wav_path],
                     capture_output=True,
                     timeout=120,
                 )
             )
+            _check_ffmpeg(proc)
 
             dur = await asyncio.to_thread(
                 lambda: subprocess.run(
@@ -113,7 +122,7 @@ class OpenRouterClient:
                 end = min(start + CHUNK_SECS, total_secs)
                 chunk_path = work_base + f"_{start}.wav"
                 try:
-                    await asyncio.to_thread(
+                    proc = await asyncio.to_thread(
                         lambda start=start, end=end, chunk_path=chunk_path: subprocess.run(
                             [
                                 "ffmpeg",
@@ -137,11 +146,12 @@ class OpenRouterClient:
                             timeout=120,
                         )
                     )
+                    _check_ffmpeg(proc)
                     loop = asyncio.get_running_loop()
                     with open(chunk_path, "rb") as f:
                         chunk_data = await loop.run_in_executor(None, f.read)
-                except Exception:
-                    log.warning("whisper chunk ffmpeg %d-%d failed", start, end)
+                except Exception as exc:
+                    log.warning("whisper chunk ffmpeg %d-%d failed: %s", start, end, exc)
                     continue
                 finally:
                     if os.path.exists(chunk_path):
@@ -210,7 +220,7 @@ class OpenRouterClient:
         mp3_path = str(audio_path)
         out_path = str(Path(audio_path).with_name(f"{uuid.uuid4().hex}_compressed.mp3"))
         try:
-            await asyncio.to_thread(
+            proc = await asyncio.to_thread(
                 lambda: subprocess.run(
                     [
                         "ffmpeg",
@@ -232,6 +242,7 @@ class OpenRouterClient:
                     timeout=120,
                 )
             )
+            _check_ffmpeg(proc)
             loop = asyncio.get_running_loop()
             with open(out_path, "rb") as f:
                 compressed = await loop.run_in_executor(None, f.read)
