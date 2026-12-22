@@ -1,6 +1,11 @@
+import re
+import unicodedata
+from typing import Literal
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -233,6 +238,98 @@ async def episode_chunks(db: AsyncSession, episode_id: UUID) -> list[dict]:
         }
         for c in chunks
     ]
+
+
+_EXPORT_MEDIA_TYPES = {
+    "txt": "text/plain",
+    "srt": "application/x-subrip",
+    "vtt": "text/vtt",
+    "md": "text/markdown",
+}
+_ASCII_MAP = str.maketrans({"æ": "ae", "Æ": "AE", "ø": "o", "Ø": "O", "ß": "ss"})
+
+
+def _export_filename(title: str, ext: str) -> str:
+    ascii_title = unicodedata.normalize("NFKD", (title or "").translate(_ASCII_MAP))
+    ascii_title = ascii_title.encode("ascii", "ignore").decode()
+    safe = re.sub(r"[^A-Za-z0-9.-]+", "_", ascii_title).strip("._") or "episode"
+    full = f"{title or 'episode'}.{ext}"
+    return f"attachment; filename=\"{safe[:150]}.{ext}\"; filename*=UTF-8''{quote(full, safe='')}"
+
+
+def _cue_text(text) -> str:
+    lines = [line.strip() for line in str(text or "").splitlines()]
+    return "\n".join(line for line in lines if line)
+
+
+def _timed_segments(segments) -> list[tuple[float, float, str]]:
+    out = []
+    for seg in segments if isinstance(segments, list) else []:
+        if not isinstance(seg, dict):
+            continue
+        start, end = seg.get("start"), seg.get("end")
+        text = _cue_text(seg.get("text"))
+        if not isinstance(start, int | float) or not isinstance(end, int | float) or not text:
+            continue
+        out.append((float(start), float(end), text))
+    return out
+
+
+def _timestamp(seconds: float, sep: str) -> str:
+    ms = max(0, round(seconds * 1000))
+    h, ms = divmod(ms, 3_600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d}{sep}{ms:03d}"
+
+
+@router.get("/{episode_id}/export")
+async def export_episode(
+    episode_id: UUID,
+    format: Literal["txt", "srt", "vtt", "md"] = Query(...),
+    db: AsyncSession = Depends(get_db),
+):
+    episode = await db.get(Episode, episode_id)
+    if not episode:
+        raise HTTPException(status_code=404, detail="Episode not found")
+    result = await db.execute(select(Transcript).where(Transcript.episode_id == episode_id))
+    transcript = result.scalar_one_or_none()
+    if not transcript:
+        raise HTTPException(status_code=404, detail="Transcript not found")
+
+    full_text = (transcript.full_text or "").strip()
+    if format in ("srt", "vtt"):
+        segments = _timed_segments(transcript.timestamps_json)
+        if not segments:
+            raise HTTPException(status_code=422, detail="Transcript has no timed segments")
+        if format == "srt":
+            body = "".join(
+                f"{i}\n{_timestamp(s, ',')} --> {_timestamp(e, ',')}\n{t}\n\n"
+                for i, (s, e, t) in enumerate(segments, start=1)
+            )
+        else:
+            body = "WEBVTT\n\n" + "".join(
+                f"{_timestamp(s, '.')} --> {_timestamp(e, '.')}\n{t}\n\n" for s, e, t in segments
+            )
+    elif format == "md":
+        podcast = await db.get(Podcast, episode.podcast_id)
+        published = episode.published_at.date().isoformat() if episode.published_at else None
+        meta = [x for x in (podcast.title if podcast else None, published) if x]
+        parts = [f"# {episode.title}"]
+        if meta:
+            parts.append(" · ".join(meta))
+        if transcript.summary:
+            parts.append(f"## Summary\n\n{transcript.summary.strip()}")
+        parts.append(f"## Transcript\n\n{full_text}")
+        body = "\n\n".join(parts) + "\n"
+    else:
+        body = full_text + "\n"
+
+    return Response(
+        content=body.encode("utf-8"),
+        media_type=f"{_EXPORT_MEDIA_TYPES[format]}; charset=utf-8",
+        headers={"Content-Disposition": _export_filename(episode.title, format)},
+    )
 
 
 @router.post("/{episode_id}/reset")

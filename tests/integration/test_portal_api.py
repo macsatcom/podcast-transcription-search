@@ -26,6 +26,7 @@ ADMIN_ROUTES = [
     ("post", f"/api/episodes/{UUID}/reset"),
     ("post", f"/api/episodes/{UUID}/process"),
     ("get", "/api/episodes/quality-stats"),
+    ("get", f"/api/episodes/{UUID}/export?format=txt"),
     ("post", "/api/insights/clusters/refresh"),
     ("post", "/api/insights/topics/create"),
     ("delete", f"/api/insights/topics/{UUID}"),

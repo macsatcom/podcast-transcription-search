@@ -21,6 +21,12 @@
             @click="process()" :disabled="processing"
             class="btn btn-primary mt-4" x-text="processing ? 'Processing...' : (episode.status === 'error' ? 'Retry' : 'Process Now')">
     </button>
+    <div x-show="transcript" class="flex items-center gap-2 mt-4 text-sm">
+      <span class="text-secondary">Export:</span>
+      <template x-for="fmt in ['txt', 'srt', 'vtt', 'md']" :key="fmt">
+        <a class="btn" :href="'/api/episodes/' + episodeId + '/export?format=' + fmt" x-text="fmt.toUpperCase()" download></a>
+      </template>
+    </div>
   </div>
 
   <div x-show="!loading && transcript && transcript.summary" class="card mb-6" style="padding:20px;">
