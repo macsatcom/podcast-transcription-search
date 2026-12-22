@@ -28,6 +28,7 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-podcast}:${POSTGRES_PASSWORD:-podcast}@db/${POSTGRES_DB:-podcast_transcription_search}
       OPENROUTER_API_KEY: "${OPENROUTER_API_KEY}"
       LOCAL_WHISPER_URL: "${LOCAL_WHISPER_URL:-http://whisper-cpu:9000}"
+      TRUST_PROXY_HEADERS: "${TRUST_PROXY_HEADERS:-false}"
     healthcheck:
       test:
         [

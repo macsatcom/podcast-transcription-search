@@ -388,3 +388,23 @@ async def test_update_portal_restarts_running_portal_on_password_change(client, 
     assert resp.status_code == 200
     assert calls == ["stop", "start"]
     assert str(pm.start.call_args.args[0].id) == portal_id
+
+
+@pytest.mark.asyncio
+async def test_portal_lockout_is_per_forwarded_client_when_proxy_trusted(portal_client_with_auth, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "trust_proxy_headers", True)
+    attacker = {"X-Forwarded-For": "198.51.100.1, 203.0.113.7"}
+    victim = {"X-Forwarded-For": "198.51.100.1, 203.0.113.8"}
+    for _ in range(5):
+        r = await portal_client_with_auth.post(
+            "/login", data={"username": "guest", "password": "nope"}, headers=attacker
+        )
+        assert r.status_code == 401
+    r = await portal_client_with_auth.post(
+        "/login", data={"username": "guest", "password": "letmein"}, headers=attacker
+    )
+    assert r.status_code == 429
+    r = await portal_client_with_auth.post("/login", data={"username": "guest", "password": "letmein"}, headers=victim)
+    assert r.status_code == 303
