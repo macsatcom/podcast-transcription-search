@@ -60,7 +60,8 @@ class PortalManager:
     async def _watch(self, portal_id, proc):
         await proc.wait()
         logger.warning("Portal %s exited with code %s", portal_id, proc.returncode)
-        self._processes.pop(portal_id, None)
+        if self._processes.get(portal_id) is proc:
+            self._processes.pop(portal_id, None)
 
     async def stop(self, portal_id: UUID):
         proc = self._processes.pop(portal_id, None)

@@ -28,3 +28,13 @@ async def test_portal_started_with_proxy_headers_when_trusted(monkeypatch):
 async def test_portal_started_without_proxy_headers_by_default(monkeypatch):
     args = await _start_args(monkeypatch, False)
     assert "--proxy-headers" not in args
+
+
+@pytest.mark.asyncio
+async def test_old_watcher_does_not_untrack_restarted_portal():
+    manager = PortalManager()
+    old, new = MagicMock(returncode=0), MagicMock(returncode=None)
+    old.wait = AsyncMock(return_value=0)
+    manager._processes["p1"] = new
+    await manager._watch("p1", old)
+    assert manager._processes["p1"] is new
