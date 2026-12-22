@@ -171,11 +171,12 @@
           <template x-if="!ep.queued || ep.status !== 'new'">
             <span class="badge"
                   :class="{
-                    'badge-gray': ep.status === 'new',
+                    'badge-gray': ep.status === 'new' || ep.status === 'unavailable',
                     'badge-blue badge-dot': ['downloading','transcribing','summarizing','indexing','processing'].includes(ep.status),
                     'badge-green': ep.status === 'ready',
                     'badge-red': ep.status === 'error',
                   }"
+                  :title="ep.status === 'unavailable' ? (ep.error_message || '') : ''"
                   x-text="ep.status">
             </span>
           </template>

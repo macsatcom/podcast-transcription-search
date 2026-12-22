@@ -6,14 +6,12 @@ from contextlib import AsyncExitStack
 from sqlalchemy import delete, select
 
 from app.adapters import RSSSourceAdapter
-from app.adapters.abs import ABSSourceAdapter
+from app.adapters.abs import get_abs_adapter
 from app.config import settings
 from app.database import async_session
 from app.models.episode import Episode
 from app.models.transcript import Transcript, TranscriptChunk
 from app.services.embedder import chunk_transcript, embed_chunks
-from app.services.setting_keys import ABS_API_KEY, ABS_URL
-from app.services.settings_service import SettingsService
 from app.services.summarize import generate_summary
 from app.services.transcribe import transcribe_audio
 
@@ -59,15 +57,14 @@ async def process_episode(episode_id):
                 await session.commit()
 
                 if getattr(episode, "abs_item_id", None):
-                    svc = SettingsService(session)
-                    adapter = ABSSourceAdapter(
-                        abs_url=await svc.get_str(ABS_URL),
-                        api_key=await svc.get_str(ABS_API_KEY),
-                    )
+                    adapter = await get_abs_adapter(session)
                     stack.push_async_callback(adapter.close)
+                    fetch = adapter.fetch_audio(
+                        episode.audio_url, abs_item_id=episode.abs_item_id, abs_episode_id=episode.abs_episode_id
+                    )
                 else:
-                    adapter = RSSSourceAdapter()
-                audio_data = (await _run_with_timeout(adapter.fetch_audio(episode.audio_url), "download")).read()
+                    fetch = RSSSourceAdapter().fetch_audio(episode.audio_url)
+                audio_data = (await _run_with_timeout(fetch, "download")).read()
                 t1 = time.monotonic()
                 logger.info("EPISODE %s: download took %.0fs", episode_id, t1 - t0)
 

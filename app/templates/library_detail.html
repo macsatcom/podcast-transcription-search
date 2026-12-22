@@ -103,6 +103,9 @@
             <template x-if="ep.status === 'processing'">
               <span class="badge badge-dot badge-blue">Processing</span>
             </template>
+            <template x-if="ep.status === 'unavailable'">
+              <span class="badge badge-gray" :title="ep.error_message || ''">Unavailable</span>
+            </template>
             <template x-if="ep.status === 'ready'">
               <a :href="'/episodes/' + ep.our_episode_id" class="badge badge-green">Transcribed</a>
             </template>

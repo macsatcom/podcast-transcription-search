@@ -1,18 +1,46 @@
 import asyncio
 import io
 import logging
+import random
+from collections.abc import Collection
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import BinaryIO
 from urllib.parse import urlparse
 
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.adapters.base import BaseSourceAdapter, EpisodeMetadata
 from app.adapters.rss import MAX_AUDIO_BYTES
 from app.config import settings
+from app.services.setting_keys import ABS_API_KEY, ABS_URL
+from app.services.settings_service import SettingsService
 from app.utils.net import DownloadTooLargeError
 
 logger = logging.getLogger(__name__)
+
+FETCH_ATTEMPTS = 4
+FETCH_BACKOFF_SECONDS = (2, 4, 8)
+RETRY_STATUS_CODES = frozenset({502, 503, 504})
+
+_sleep = asyncio.sleep
+
+
+@dataclass
+class DiscoveryResult:
+    episodes: list[EpisodeMetadata] = field(default_factory=list)
+    skipped: list[tuple[str, str]] = field(default_factory=list)
+    # Metadata (without audio) for skipped guids, so callers can record a useful title.
+    skipped_meta: dict[str, EpisodeMetadata] = field(default_factory=dict)
+
+
+async def get_abs_adapter(session: AsyncSession) -> "ABSSourceAdapter":
+    """Adapter configured from DB settings (abs_url/abs_api_key), falling back to env."""
+    svc = SettingsService(session)
+    return ABSSourceAdapter(
+        abs_url=(await svc.get_str(ABS_URL)).strip(), api_key=(await svc.get_str(ABS_API_KEY)).strip()
+    )
 
 
 class ABSSourceAdapter(BaseSourceAdapter):
@@ -99,48 +127,27 @@ class ABSSourceAdapter(BaseSourceAdapter):
         response = await client.get(f"/api/podcasts/{podcast_item_id}/checknew", params={"limit": "0"})
         response.raise_for_status()
 
-    async def discover_new(self, abs_item_id: str) -> list[EpisodeMetadata]:
+    async def discover_new(self, abs_item_id: str, known_guids: Collection[str] = frozenset()) -> DiscoveryResult:
+        """Discover episodes not in ``known_guids``. Never opens ABS play sessions for podcast episodes."""
         item = await self.get_item(abs_item_id)
         media_type = item.get("mediaType", "")
 
         if media_type == "podcast":
-            return await self._discover_podcast_episodes(abs_item_id, item)
-        else:
-            return await self._discover_book_chapters(abs_item_id, item)
+            return await self._discover_podcast_episodes(abs_item_id, known_guids)
+        chapters = await self._discover_book_chapters(abs_item_id, item)
+        return DiscoveryResult(episodes=[m for m in chapters if m.guid not in known_guids])
 
-    async def _discover_podcast_episodes(self, abs_item_id: str, item: dict) -> list[EpisodeMetadata]:
+    async def _discover_podcast_episodes(self, abs_item_id: str, known_guids: Collection[str]) -> DiscoveryResult:
         await self.check_new_episodes(abs_item_id)
         item = await self.get_item(abs_item_id, expanded=True)
 
-        media = item.get("media", {})
-        episodes = media.get("episodes", [])
-        if not episodes:
-            return []
-
+        episodes = item.get("media", {}).get("episodes", []) or []
         cover_url = f"{self.base_url}/api/items/{abs_item_id}/cover"
 
-        result: list[EpisodeMetadata] = []
+        result = DiscoveryResult()
         for ep in episodes:
-            play_info = None
-            for attempt in range(2):
-                try:
-                    play_info = await self.get_play_info(abs_item_id, ep.get("id"))
-                    break
-                except httpx.HTTPError:
-                    if attempt == 0:
-                        await asyncio.sleep(3)
-            if play_info is None:
-                logger.warning("Skipping episode %s — could not get play info after retries", ep.get("id"))
-                continue
-
-            audio_tracks = play_info.get("audioTracks", [])
-            if not audio_tracks:
-                logger.warning("Skipping episode %s — no audio tracks", ep.get("id"))
-                continue
-
-            audio_url = self._resolve_url(audio_tracks[0].get("contentUrl", ""))
-            if not audio_url:
-                logger.warning("Skipping episode %s — no audio URL", ep.get("id"))
+            guid = str(ep.get("id", ""))
+            if not guid or guid in known_guids:
                 continue
 
             published = None
@@ -148,20 +155,25 @@ class ABSSourceAdapter(BaseSourceAdapter):
             if published_at:
                 published = datetime.fromtimestamp(published_at / 1000, tz=UTC)
 
-            result.append(
-                EpisodeMetadata(
-                    guid=str(ep.get("id", "")),
-                    title=ep.get("title", ""),
-                    description=ep.get("description"),
-                    audio_url=audio_url,
-                    duration_seconds=ep.get("duration"),
-                    published_at=published,
-                    cover_url=cover_url,
-                    abs_item_id=abs_item_id,
-                    abs_episode_id=ep.get("id"),
-                    media_type="podcast",
-                )
+            ino = (ep.get("audioFile") or {}).get("ino")
+            meta = EpisodeMetadata(
+                guid=guid,
+                title=ep.get("title", ""),
+                description=ep.get("description"),
+                # Reference only; fetch_audio resolves a fresh URL from the ABS ids.
+                audio_url=f"{self.base_url}/api/items/{abs_item_id}/file/{ino}" if ino else "",
+                duration_seconds=ep.get("duration"),
+                published_at=published,
+                cover_url=cover_url,
+                abs_item_id=abs_item_id,
+                abs_episode_id=ep.get("id"),
+                media_type="podcast",
             )
+            if not ino:
+                result.skipped.append((guid, "ABS episode has no audio file"))
+                result.skipped_meta[guid] = meta
+                continue
+            result.episodes.append(meta)
 
         return result
 
@@ -228,7 +240,12 @@ class ABSSourceAdapter(BaseSourceAdapter):
 
         return result
 
-    async def fetch_audio(self, audio_url: str) -> BinaryIO:
+    async def fetch_audio(
+        self, audio_url: str, abs_item_id: str | None = None, abs_episode_id: str | None = None
+    ) -> BinaryIO:
+        if abs_item_id and abs_episode_id:
+            # One play session per actual download; stored URLs may be stale.
+            audio_url = await self.get_stream_url(abs_item_id, abs_episode_id)
         if not audio_url:
             raise ValueError("audio_url is empty")
 
@@ -245,7 +262,7 @@ class ABSSourceAdapter(BaseSourceAdapter):
             "Authorization": f"Bearer {self.api_key}",
         }
 
-        for attempt in range(2):
+        for attempt in range(FETCH_ATTEMPTS):
             try:
                 async with httpx.AsyncClient(
                     timeout=httpx.Timeout(connect=30, read=600, write=30, pool=30),
@@ -265,15 +282,15 @@ class ABSSourceAdapter(BaseSourceAdapter):
                                 raise DownloadTooLargeError(f"audio exceeds {MAX_AUDIO_BYTES} bytes")
                             chunks.append(chunk)
                         return io.BytesIO(b"".join(chunks))
-            except (
-                httpx.RemoteProtocolError,
-                httpx.ReadTimeout,
-                httpx.ConnectError,
-            ) as e:
-                logger.warning("fetch_audio attempt %d failed: %s", attempt + 1, e)
-                if attempt == 1:
+            except (httpx.TransportError, httpx.HTTPStatusError) as e:
+                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code not in RETRY_STATUS_CODES:
                     raise
-                await asyncio.sleep(2)
+                if attempt == FETCH_ATTEMPTS - 1:
+                    raise
+                delay = FETCH_BACKOFF_SECONDS[attempt] + random.random()
+                logger.warning("fetch_audio attempt %d failed: %s; retrying in %.1fs", attempt + 1, e, delay)
+                await _sleep(delay)
+        raise AssertionError("unreachable")
 
     async def get_stream_url(self, item_id: str, episode_id: str | None = None) -> str:
         play_info = await self.get_play_info(item_id, episode_id)

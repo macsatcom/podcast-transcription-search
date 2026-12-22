@@ -4,14 +4,12 @@ from fastapi import APIRouter, Depends, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.abs import ABSSourceAdapter
+from app.adapters.abs import ABSSourceAdapter, get_abs_adapter
 from app.database import get_db
 from app.models.episode import Episode
 from app.models.podcast import Podcast
 from app.models.source_config import SourceConfig
 from app.services.queue_manager import episode_queue
-from app.services.setting_keys import ABS_API_KEY, ABS_URL
-from app.services.settings_service import SettingsService
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/abs", tags=["abs"])
@@ -29,13 +27,7 @@ def normalize_status(status: str | None) -> str:
 
 async def get_adapter(db: AsyncSession = Depends(get_db)):
     """FastAPI dependency: yields a configured ABSSourceAdapter and closes it after the request."""
-    svc = SettingsService(db)
-    db_url = (await svc.get_str(ABS_URL)).strip()
-    db_key = (await svc.get_str(ABS_API_KEY)).strip()
-    if db_url and db_key:
-        adapter = ABSSourceAdapter(abs_url=db_url, api_key=db_key)
-    else:
-        adapter = ABSSourceAdapter()
+    adapter = await get_abs_adapter(db)
     try:
         yield adapter
     finally:
@@ -197,7 +189,7 @@ async def get_abs_item(
                         "model_used": ep.model_used,
                         "processing_seconds": ep.processing_seconds,
                         "cost": ep.cost,
-                        "error_message": ep.error_message if ep.status == "error" else None,
+                        "error_message": ep.error_message if ep.status in ("error", "unavailable") else None,
                         "published_at": ep.published_at.isoformat() if ep.published_at else None,
                         "queued": str(ep.id) in queued_ids,
                     }
@@ -285,7 +277,7 @@ async def get_abs_item(
         missing = [e for e in raw_episodes if str(e.get("id", "")) not in our_episodes_map]
         if missing and podcast:
             try:
-                episodes_meta = await adapter.discover_new(item_id)
+                episodes_meta = (await adapter.discover_new(item_id)).episodes
                 for meta in episodes_meta:
                     existing = await db.execute(
                         select(Episode).where(Episode.podcast_id == podcast.id, Episode.guid == meta.guid)
@@ -345,7 +337,7 @@ async def get_abs_item(
                 "model_used": our_ep.model_used if our_ep else None,
                 "processing_seconds": our_ep.processing_seconds if our_ep else None,
                 "cost": our_ep.cost if our_ep else None,
-                "error_message": our_ep.error_message if our_ep and our_ep.status == "error" else None,
+                "error_message": our_ep.error_message if our_ep and our_ep.status in ("error", "unavailable") else None,
                 "published_at": published_at,
                 "queued": str(our_ep.id) in queued_ids if our_ep else False,
             }
@@ -516,7 +508,7 @@ async def sync_library(
         db.add(config)
 
         try:
-            episodes_meta = await adapter.discover_new(abs_item_id)
+            episodes_meta = (await adapter.discover_new(abs_item_id)).episodes
             for meta in episodes_meta:
                 ep = Episode(
                     podcast_id=podcast.id,

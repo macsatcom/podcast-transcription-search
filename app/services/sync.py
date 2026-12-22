@@ -14,7 +14,7 @@ from typing import Literal
 
 from sqlalchemy import and_, func, or_, select
 
-from app.adapters.abs import ABSSourceAdapter
+from app.adapters.abs import get_abs_adapter
 from app.adapters.rss import RSSSourceAdapter
 from app.database import async_session
 from app.models.source_config import SourceConfig
@@ -135,7 +135,9 @@ async def sync_all() -> list[SyncResult]:
                 ).all()
 
             results: list[SyncResult] = []
-            async with ABSSourceAdapter() as abs_adapter:
+            async with async_session() as session:
+                abs_adapter = await get_abs_adapter(session)
+            async with abs_adapter:
                 adapters = {"rss": RSSSourceAdapter(), "abs": abs_adapter}
                 for source_id, source_type in sources:
                     result = await sync_source(source_id, adapter=adapters.get(source_type))

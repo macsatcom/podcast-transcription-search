@@ -229,3 +229,72 @@ async def test_manual_poll_syncs_all_configs_and_reports_errors(client, db_sessi
     assert by_id[str(rss.id)]["status"] == "ok"
     assert by_id[str(abs_cfg.id)]["status"] == "error"
     assert "abs down" in by_id[str(abs_cfg.id)]["error"]
+
+
+ABS_DB_URL = "http://abs-from-db.local"
+
+
+@pytest.fixture
+async def abs_db_settings(db_session):
+    from app.models.setting import Setting
+
+    for key, value in (("abs_url", ABS_DB_URL), ("abs_api_key", "db-key")):
+        await db_session.merge(Setting(key=key, value=value))
+    await db_session.commit()
+    yield
+    await db_session.execute(delete(Setting).where(Setting.key.in_(["abs_url", "abs_api_key"])))
+    await db_session.commit()
+
+
+def _mock_abs_item(httpx_mock, episodes):
+    import re
+
+    item = {"id": "li1", "mediaType": "podcast", "media": {"episodes": episodes}}
+    httpx_mock.add_response(url=re.compile(rf"{ABS_DB_URL}/api/items/li1(\?.*)?$"), json=item, is_reusable=True)
+    httpx_mock.add_response(url=re.compile(rf"{ABS_DB_URL}/api/podcasts/li1/checknew.*"), json={}, is_reusable=True)
+
+
+async def test_abs_poller_uses_db_settings_and_records_unavailable(
+    db_session, podcast, isolated, abs_db_settings, httpx_mock
+):
+    from app.services import abs_poller
+
+    pid = podcast.id
+    cfg = SourceConfig(podcast_id=podcast.id, source_type="abs", url="li1")
+    db_session.add(cfg)
+    await db_session.commit()
+    cfg_id = cfg.id
+
+    _mock_abs_item(
+        httpx_mock,
+        [{"id": "e1", "title": "One", "audioFile": {"ino": "i1"}}, {"id": "e2", "title": "Two"}],
+    )
+    new, skipped = await abs_poller.poll_abs_source(cfg_id)
+    assert (new, skipped) == (1, 1)
+    requests = httpx_mock.get_requests()
+    assert requests and all(str(r.url).startswith(ABS_DB_URL) for r in requests)
+    assert all(r.headers["Authorization"] == "Bearer db-key" for r in requests)
+    assert not [r for r in requests if "/play" in r.url.path]
+
+    db_session.expire_all()
+    rows = {e.guid: e for e in (await db_session.execute(select(Episode).where(Episode.podcast_id == pid))).scalars()}
+    assert rows["e1"].status == "new"
+    assert rows["e2"].status == "unavailable"
+    assert rows["e2"].error_message
+
+    # Second poll: e2 now has audio -> back to "new" and counted as new.
+    httpx_mock.reset()
+    _mock_abs_item(
+        httpx_mock,
+        [
+            {"id": "e1", "title": "One", "audioFile": {"ino": "i1"}},
+            {"id": "e2", "title": "Two", "audioFile": {"ino": "i2"}},
+        ],
+    )
+    new, skipped = await abs_poller.poll_abs_source(cfg_id)
+    assert (new, skipped) == (1, 0)
+    db_session.expire_all()
+    e2 = (await db_session.execute(select(Episode).where(Episode.podcast_id == pid, Episode.guid == "e2"))).scalar_one()
+    assert e2.status == "new"
+    assert e2.error_message is None
+    assert (await db_session.execute(select(func.count()).where(Episode.podcast_id == pid))).scalar_one() == 2
