@@ -95,7 +95,7 @@ async def _retrieve_candidates(
     conditions = [
         "chunk.embedding <=> (:qvec)::vector <= :threshold",
         "chunk.embedding_model = :model",
-        "e.media_type != 'ebook' OR e.media_type IS NULL",  # include ebooks too if media_type null; primary use is podcasts
+        "(e.media_type != 'ebook' OR e.media_type IS NULL)",  # include ebooks too if media_type null; primary use is podcasts
     ]
     params: dict = {
         "qvec": qvec,
