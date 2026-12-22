@@ -1,32 +1,50 @@
-"""Re-embed all transcript chunks under a new embedding model.
+"""Re-embed transcript chunks under the current embedding model, dimension and recipe.
 
-Triggered when the `embedding_model` Setting changes. Walks every transcript
-chunk whose `embedding_model` (or, for the configured model, `embedding_dim`)
-differs from the target, re-embeds the text,
-and updates `embedding`, `embedding_model`, `embedding_dim` in place.
+Only runs when explicitly triggered (a change to `embedding_model` or
+`embedding_dimensions` in the settings API); never at startup. Bumping
+EMBEDDING_RECIPE marks every chunk pending, but the paid run still waits for
+an explicit trigger.
 
-Single background task, batched commits (100 chunks). Tracks progress via
-two Settings rows that the UI can poll:
+Walks every chunk whose `embedding_model`, (for the configured model)
+`embedding_dim`, or `embedding_recipe` differs from the target, embeds
+``context header + chunk text`` (one header per episode) in batches, and
+updates `embedding`, `embedding_model`, `embedding_dim`, `embedding_recipe`
+in place. `text` stays the raw chunk.
 
-- `reembed_status`: "idle" | "running" | "error"
+Fetches 100 pending chunks at a time, writes one `cost_events` row (stage
+"reembed") per episode in that batch and commits. Before each batch it checks
+the monthly budget; at the cap it stops with status "paused". Progress lives
+in two Settings rows that the UI can poll:
+
+- `reembed_status`: "idle" | "running" | "paused" | "error"
 - `reembed_progress`: f"{done}/{total}" (or "0/0" when idle)
 
 After a large re-embed, run `VACUUM ANALYZE transcript_chunks`: the HNSW
 indexes keep tombstones for every replaced vector until vacuumed.
 
-The job is idempotent — chunks already at the target model and dimension are skipped, so a
-restart-mid-run resumes naturally.
+The job is idempotent: chunks already at the target are skipped, so a
+restart mid-run resumes naturally.
 """
 
 import asyncio
 import logging
+from itertools import groupby
 
 from sqlalchemy import func, or_, select
 
 from app.database import async_session
+from app.models.cost_event import CostEvent
+from app.models.episode import Episode
+from app.models.podcast import Podcast
 from app.models.setting import Setting
-from app.models.transcript import TranscriptChunk
-from app.services.embedder import get_embedding_config
+from app.models.transcript import Transcript, TranscriptChunk
+from app.services import costs
+from app.services.embedder import (
+    EMBED_BATCH_SIZE,
+    EMBEDDING_RECIPE,
+    build_context_header,
+    get_embedding_config,
+)
 from app.services.openrouter import OpenRouterClient, get_api_key
 
 logger = logging.getLogger(__name__)
@@ -55,10 +73,14 @@ async def _target_dim(session, target_model: str) -> int | None:
 
 
 def _pending(target_model: str, target_dim: int | None):
-    """Chunks whose model, or (when known) dimension, differs from the target."""
-    if target_dim is None:
-        return TranscriptChunk.embedding_model != target_model
-    return or_(TranscriptChunk.embedding_model != target_model, TranscriptChunk.embedding_dim != target_dim)
+    """Chunks whose model, (when known) dimension, or recipe differs from the target."""
+    conditions = [
+        TranscriptChunk.embedding_model != target_model,
+        TranscriptChunk.embedding_recipe.is_distinct_from(EMBEDDING_RECIPE),
+    ]
+    if target_dim is not None:
+        conditions.append(TranscriptChunk.embedding_dim != target_dim)
+    return or_(*conditions)
 
 
 async def _count_pending(session, target_model: str, target_dim: int | None) -> int:
@@ -95,8 +117,53 @@ async def estimate(target_model: str) -> dict:
     }
 
 
+async def _reembed_episode(
+    session, client, target_model, dimensions, target_dim, episode, podcast_title, summary, chunks
+) -> None:
+    """Embed one episode's pending chunks with its context header and log the spend."""
+    header = build_context_header(podcast_title, episode.title, summary)
+    embeddings: list[list[float]] = []
+    cost = 0.0
+
+    def record_cost() -> None:
+        if cost:
+            session.add(
+                CostEvent(
+                    episode_id=episode.id,
+                    podcast_id=episode.podcast_id,
+                    stage="reembed",
+                    model=target_model,
+                    amount=cost,
+                )
+            )
+
+    try:
+        for start in range(0, len(chunks), EMBED_BATCH_SIZE):
+            vectors, batch_cost = await client.embed_batch_with_cost(
+                target_model, [header + c.text for c in chunks[start : start + EMBED_BATCH_SIZE]], dimensions
+            )
+            embeddings.extend(vectors)
+            cost += batch_cost
+    except Exception:
+        # Earlier slices were paid for: keep them in the ledger.
+        record_cost()
+        await session.commit()
+        raise
+    record_cost()
+    wrong = {len(v) for v in embeddings} - {target_dim} if target_dim is not None else set()
+    if wrong:
+        # Would stay pending forever and loop; stop instead (keeping the ledger row).
+        await session.commit()
+        raise ValueError(f"Got {sorted(wrong)}-dim embeddings, expected {target_dim}")
+    for chunk, embedding in zip(chunks, embeddings, strict=True):
+        chunk.embedding = embedding
+        chunk.embedding_model = target_model
+        chunk.embedding_dim = len(embedding)
+        chunk.embedding_recipe = EMBEDDING_RECIPE
+
+
 async def _reembed_loop(target_model: str) -> None:
-    """The actual long-running worker — one chunk at a time, batched commits."""
+    """The long-running worker: batched per episode, one commit per fetch batch."""
     logger.info("Re-embed: starting under %s", target_model)
     total_done = 0
     try:
@@ -122,27 +189,40 @@ async def _reembed_loop(target_model: str) -> None:
         async with OpenRouterClient(api_key=api_key) as client:
             while True:
                 async with async_session() as session:
+                    if await costs.budget_reached(session):
+                        await _set_setting(session, STATUS_KEY, "paused")
+                        await session.commit()
+                        logger.warning("Re-embed: monthly budget reached, paused at %d/%d chunks", total_done, total)
+                        return
                     result = await session.execute(
-                        select(TranscriptChunk).where(_pending(target_model, target_dim)).limit(BATCH_SIZE)
+                        select(TranscriptChunk, Episode, Podcast.title, Transcript.summary)
+                        .join(Transcript, Transcript.id == TranscriptChunk.transcript_id)
+                        .join(Episode, Episode.id == Transcript.episode_id)
+                        .join(Podcast, Podcast.id == Episode.podcast_id)
+                        .where(_pending(target_model, target_dim))
+                        .order_by(TranscriptChunk.transcript_id, TranscriptChunk.chunk_index)
+                        .limit(BATCH_SIZE)
                     )
-                    batch = result.scalars().all()
-                    if not batch:
+                    rows = result.all()
+                    if not rows:
                         break
 
-                    for chunk in batch:
-                        try:
-                            embedding = await client.embed(target_model, chunk.text, dimensions=dimensions)
-                        except Exception as e:
-                            logger.exception("Re-embed: failed chunk %s: %s", chunk.id, e)
-                            raise
-                        if target_dim is not None and len(embedding) != target_dim:
-                            # Would stay pending forever and loop; stop instead.
-                            raise ValueError(f"Got {len(embedding)}-dim embedding, expected {target_dim}")
-                        chunk.embedding = embedding
-                        chunk.embedding_model = target_model
-                        chunk.embedding_dim = len(embedding)
+                    for _, group in groupby(rows, key=lambda r: r[0].transcript_id):
+                        group = list(group)
+                        _, episode, podcast_title, summary = group[0]
+                        await _reembed_episode(
+                            session,
+                            client,
+                            target_model,
+                            dimensions,
+                            target_dim,
+                            episode,
+                            podcast_title,
+                            summary,
+                            [r[0] for r in group],
+                        )
 
-                    total_done += len(batch)
+                    total_done += len(rows)
                     await _set_setting(session, PROGRESS_KEY, f"{total_done}/{total}")
                     await session.commit()
 

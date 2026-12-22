@@ -98,3 +98,17 @@ async def test_unsupported_dimensions_skip_semantic_search(clean, monkeypatch):
         result = await searcher.search_semantic(clean, "kaffe")
     cls.assert_not_called()
     assert result["results"] == []
+
+
+async def test_embed_chunks_prepends_header_to_each_text(clean, monkeypatch):
+    async def fake_key(session=None):
+        return "k"
+
+    monkeypatch.setattr(embedder, "get_api_key", fake_key)
+    with patch("app.services.embedder.OpenRouterClient") as cls:
+        instance = _fake_client(cls)
+        instance.embed_batch_with_cost = AsyncMock(return_value=([[0.0] * 3072, [1.0] * 3072], 0.1))
+        await embedder.embed_chunks(clean, ["a", "b"], header="Podcast: P\n\n")
+    instance.embed_batch_with_cost.assert_awaited_once_with(
+        "openai/text-embedding-3-large", ["Podcast: P\n\na", "Podcast: P\n\nb"], None
+    )

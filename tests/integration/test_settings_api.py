@@ -95,9 +95,38 @@ async def test_embedding_dimensions_rejects_unsupported(client, value):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("value", ["2048", "3072", ""])
-async def test_embedding_dimensions_accepts_supported(client, db_session, value):
+async def test_embedding_dimensions_accepts_supported(client, db_session, value, monkeypatch):
+    monkeypatch.setattr("app.services.reembed.trigger_reembed", _fake_trigger([]))
     resp = await client.put("/api/settings", json={"embedding_dimensions": value})
     assert resp.status_code == 200
     row = await db_session.get(Setting, "embedding_dimensions")
     await db_session.delete(row)
     await db_session.commit()
+
+
+def _fake_trigger(calls):
+    async def trigger(target_model):
+        calls.append(target_model)
+        return {"started": True, "target_model": target_model}
+
+    return trigger
+
+
+@pytest.mark.asyncio
+async def test_embedding_dimensions_change_triggers_reembed_under_configured_model(client, db_session, monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr("app.services.reembed.trigger_reembed", _fake_trigger(calls))
+    db_session.add(Setting(key="embedding_model", value="qwen/qwen3-embedding-8b"))
+    await db_session.commit()
+    try:
+        resp = await client.put("/api/settings", json={"embedding_dimensions": "2048"})
+        assert resp.json()["reembed"]["started"] is True
+        resp = await client.put("/api/settings", json={"embedding_dimensions": "2048"})
+        assert "reembed" not in resp.json()
+        assert calls == ["qwen/qwen3-embedding-8b"]
+    finally:
+        for key in ("embedding_model", "embedding_dimensions"):
+            row = await db_session.get(Setting, key)
+            if row:
+                await db_session.delete(row)
+        await db_session.commit()

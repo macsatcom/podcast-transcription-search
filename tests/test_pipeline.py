@@ -202,3 +202,45 @@ async def test_self_hosted_whisper_uploads_from_file(tmp_path, httpx_mock):
     text, _ = await whisper_client.transcribe_self_hosted(audio, "http://whisper.local")
     assert text == "hi"
     assert b"AUDIO-BYTES" in httpx_mock.get_requests()[0].read()
+
+
+@pytest.mark.asyncio
+async def test_pipeline_embeds_with_context_header_but_stores_raw_text(tmp_path):
+    from app.models.podcast import Podcast
+    from app.services.embedder import EMBEDDING_RECIPE
+
+    episode = _rss_episode()
+    episode.title = "Afsnit 1"
+    podcast = MagicMock()
+    podcast.title = "Min Podcast"
+
+    with (
+        patch("app.services.pipeline.async_session") as session_factory,
+        patch("app.services.pipeline.RSSSourceAdapter") as adapter_cls,
+        patch("app.services.pipeline.transcribe_audio", new_callable=AsyncMock) as transcribe,
+        patch("app.services.pipeline.generate_summary", new_callable=AsyncMock) as summarize,
+        patch("app.services.pipeline.embed_chunks", new_callable=AsyncMock) as embed,
+    ):
+        session = AsyncMock()
+        session.add = MagicMock()
+        session_factory.return_value.__aenter__.return_value = session
+        session.get.side_effect = lambda model, id: (
+            podcast if model is Podcast else episode if str(id) == str(episode.id) else MagicMock()
+        )
+        result = MagicMock()
+        result.scalar_one_or_none.return_value = None
+        session.execute.return_value = result
+        adapter_cls.return_value = AsyncMock()
+        adapter_cls.return_value.fetch_audio.return_value = tmp_path / "missing.bin"
+        transcribe.return_value = ("Hej med dig", [], "m", 0.0)
+        summarize.return_value = ("Kort resumé.", 0.0)
+        embed.return_value = ("embed-model", [[0.1] * 3072], 0.0)
+
+        await process_episode(episode.id)
+
+    assert episode.status == "ready"
+    assert embed.await_args.kwargs["header"] == "Podcast: Min Podcast\nEpisode: Afsnit 1\nSummary: Kort resumé.\n\n"
+    assert embed.await_args.args[1] == ["Hej med dig"]
+    rows = [c for c in session.execute.await_args_list if len(c.args) == 2][-1].args[1]
+    assert rows[0]["text"] == "Hej med dig"
+    assert rows[0]["embedding_recipe"] == EMBEDDING_RECIPE == "ctx1"

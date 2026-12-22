@@ -14,9 +14,16 @@ from app.adapters.abs import get_abs_adapter
 from app.database import async_session
 from app.models.cost_event import CostEvent
 from app.models.episode import Episode
+from app.models.podcast import Podcast
 from app.models.transcript import Transcript, TranscriptChunk
 from app.services import notify
-from app.services.embedder import EmbeddingDimensionError, chunk_transcript, embed_chunks
+from app.services.embedder import (
+    EMBEDDING_RECIPE,
+    EmbeddingDimensionError,
+    build_context_header,
+    chunk_transcript,
+    embed_chunks,
+)
 from app.services.setting_keys import DEFAULT_SUMMARIZATION_MODEL, SUMMARIZATION_MODEL
 from app.services.settings_service import SettingsService
 from app.services.summarize import generate_summary
@@ -211,9 +218,11 @@ async def process_episode(episode_id):
 
             chunks = chunk_transcript(full_text, segments)
             chunk_texts = [c.text for c in chunks]
+            podcast = await session.get(Podcast, episode.podcast_id)
+            header = build_context_header(podcast.title if podcast else None, episode.title, summary)
             try:
                 model_used_embed, embeddings, embed_cost = await _run_with_timeout(
-                    embed_chunks(session, chunk_texts), "indexing"
+                    embed_chunks(session, chunk_texts, header=header), "indexing"
                 )
             except EmbeddingDimensionError as exc:
                 # Paid for but unusable: keep the ledger row, insert nothing.
@@ -233,6 +242,7 @@ async def process_episode(episode_id):
                     "embedding": embedding,
                     "embedding_model": model_used_embed,
                     "embedding_dim": embedding_dim,
+                    "embedding_recipe": EMBEDDING_RECIPE,
                     "start_time": chunk.start_time,
                     "end_time": chunk.end_time,
                 }

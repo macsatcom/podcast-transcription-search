@@ -4,20 +4,24 @@ import uuid
 import pytest
 from sqlalchemy import delete, select
 
+from app.models.cost_event import CostEvent
 from app.models.episode import Episode
 from app.models.podcast import Podcast
 from app.models.setting import Setting
 from app.models.transcript import Transcript, TranscriptChunk
-from app.services import reembed
+from app.services import costs, reembed, setting_keys
+from app.services.embedder import EMBEDDING_RECIPE
 
 OLD_MODEL = "old/model"
 TARGET = "target/model"
+COST_PER_CALL = 0.01
 
 
 class FakeClient:
     def __init__(self, block_after: int | None = None, dim: int = 3072):
         self.dim = dim
         self.calls: list[str] = []
+        self.inputs: list[str] = []
         self.block_after = block_after
         self.blocked = asyncio.Event()
 
@@ -30,12 +34,14 @@ class FakeClient:
     async def __aexit__(self, *exc):
         return False
 
-    async def embed(self, model, text, dimensions=None):
+    async def embed_batch_with_cost(self, model, texts, dimensions=None):
         if self.block_after is not None and len(self.calls) >= self.block_after:
             self.blocked.set()
             await asyncio.Event().wait()
-        self.calls.append(text)
-        return [0.1] * self.dim
+        self.inputs.extend(texts)
+        # Record the raw chunk text after the context header.
+        self.calls.extend(t.rsplit("\n\n", 1)[-1] for t in texts)
+        return [[0.1] * self.dim for _ in texts], COST_PER_CALL
 
 
 @pytest.fixture
@@ -57,18 +63,30 @@ async def chunks(db_session, monkeypatch):
     await db_session.flush()
     db_session.add_all(
         [
-            TranscriptChunk(transcript_id=transcript.id, chunk_index=0, text="done", embedding_model=TARGET),
+            TranscriptChunk(
+                transcript_id=transcript.id,
+                chunk_index=0,
+                text="done",
+                embedding_model=TARGET,
+                embedding_recipe=EMBEDDING_RECIPE,
+            ),
             TranscriptChunk(transcript_id=transcript.id, chunk_index=1, text="b", embedding_model=OLD_MODEL),
             TranscriptChunk(transcript_id=transcript.id, chunk_index=2, text="c", embedding_model=OLD_MODEL),
         ]
     )
     await db_session.commit()
     pid, tid = podcast.id, transcript.id
+    db_session.info["reembed_ids"] = (pid, episode.id)
     yield tid
     await db_session.rollback()
+    await db_session.execute(delete(CostEvent).where(CostEvent.podcast_id == pid))
     await db_session.execute(delete(Podcast).where(Podcast.id == pid))
     await db_session.execute(
-        delete(Setting).where(Setting.key.in_([reembed.STATUS_KEY, reembed.PROGRESS_KEY, reembed.TARGET_KEY]))
+        delete(Setting).where(
+            Setting.key.in_(
+                [reembed.STATUS_KEY, reembed.PROGRESS_KEY, reembed.TARGET_KEY, setting_keys.MONTHLY_BUDGET_USD]
+            )
+        )
     )
     await db_session.commit()
 
@@ -133,3 +151,67 @@ async def test_reembeds_chunks_whose_dimension_differs(db_session, chunks, monke
     finally:
         await db_session.execute(delete(Setting).where(Setting.key == "embedding_model"))
         await db_session.commit()
+
+
+async def test_reembeds_chunks_with_null_or_old_recipe_and_sends_header(db_session, chunks, monkeypatch):
+    chunk = (
+        await db_session.execute(
+            select(TranscriptChunk).where(TranscriptChunk.transcript_id == chunks, TranscriptChunk.text == "done")
+        )
+    ).scalar_one()
+    chunk.embedding_recipe = None
+    await db_session.commit()
+    client = FakeClient()
+    monkeypatch.setattr(reembed, "OpenRouterClient", client)
+
+    await reembed._reembed_loop(TARGET)
+
+    assert sorted(client.calls) == ["b", "c", "done"]
+    assert all(t.startswith("Podcast: Reembed test\nEpisode: ep\n\n") for t in client.inputs)
+    db_session.expire_all()
+    rows = await db_session.execute(select(TranscriptChunk).where(TranscriptChunk.transcript_id == chunks))
+    assert {(c.text, c.embedding_recipe) for c in rows.scalars()} == {
+        ("done", EMBEDDING_RECIPE),
+        ("b", EMBEDDING_RECIPE),
+        ("c", EMBEDDING_RECIPE),
+    }
+
+
+async def test_reembed_writes_ledger_rows_counted_in_month_spend(db_session, chunks, monkeypatch):
+    pid, eid = db_session.info["reembed_ids"]
+    before = await costs.month_spend(db_session)
+    monkeypatch.setattr(reembed, "BATCH_SIZE", 100)
+    client = FakeClient()
+    monkeypatch.setattr(reembed, "OpenRouterClient", client)
+
+    await reembed._reembed_loop(TARGET)
+
+    rows = (await db_session.execute(select(CostEvent).where(CostEvent.podcast_id == pid))).scalars().all()
+    assert [(r.stage, r.episode_id, r.model, r.amount) for r in rows] == [("reembed", eid, TARGET, COST_PER_CALL)]
+    assert await costs.month_spend(db_session) == pytest.approx(before + COST_PER_CALL)
+    by_model = (await costs.monthly_costs(db_session, 1))[0]["by_model"]
+    assert any(m["model"] == TARGET for m in by_model)
+
+
+async def test_reembed_pauses_when_budget_reached(db_session, chunks, monkeypatch):
+    spent = await costs.month_spend(db_session)
+    db_session.add(Setting(key=setting_keys.MONTHLY_BUDGET_USD, value=str(spent + COST_PER_CALL / 2)))
+    await db_session.commit()
+    client = FakeClient()
+    monkeypatch.setattr(reembed, "OpenRouterClient", client)
+
+    await reembed._reembed_loop(TARGET)
+
+    # First batch spends past the cap; the loop stops before the second.
+    assert len(client.calls) == 1
+    assert (await reembed.get_status())["status"] == "paused"
+    models = await _models(db_session, chunks)
+    assert sorted(models.values()) == [OLD_MODEL, TARGET, TARGET]
+
+    await db_session.execute(delete(Setting).where(Setting.key == setting_keys.MONTHLY_BUDGET_USD))
+    await db_session.commit()
+    resumed = FakeClient()
+    monkeypatch.setattr(reembed, "OpenRouterClient", resumed)
+    await reembed._reembed_loop(TARGET)
+    assert len(resumed.calls) == 1
+    assert await _models(db_session, chunks) == {"done": TARGET, "b": TARGET, "c": TARGET}

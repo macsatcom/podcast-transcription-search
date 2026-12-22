@@ -35,7 +35,34 @@ CHUNK_SIZE = 250
 CHUNK_OVERLAP = 40
 
 # Max texts per embeddings request; keeps payloads well under provider limits.
+# 64 (not the plan's 32): already in production, and ~250-word chunks plus a
+# ~100-word header stay far below provider request limits.
 EMBED_BATCH_SIZE = 64
+
+CONTEXT_SUMMARY_CHARS = 400
+# Identifies the text that was embedded (header format). Bump on any header
+# change: chunks with another recipe become pending for re-embed.
+EMBEDDING_RECIPE = "ctx1"
+
+
+def _one_line(value: str | None) -> str:
+    return " ".join(str(value).split()) if value else ""
+
+
+def build_context_header(podcast_title: str | None, episode_title: str | None, summary: str | None) -> str:
+    """Context prepended to each chunk before embedding (never stored or rendered)."""
+    lines = []
+    if podcast := _one_line(podcast_title):
+        lines.append(f"Podcast: {podcast}")
+    if episode := _one_line(episode_title):
+        lines.append(f"Episode: {episode}")
+    if text := _one_line(summary):
+        if len(text) > CONTEXT_SUMMARY_CHARS:
+            cut = text[:CONTEXT_SUMMARY_CHARS]
+            space = cut.rfind(" ")
+            text = (cut[:space] if space > 0 else cut).rstrip() + "…"
+        lines.append(f"Summary: {text}")
+    return "\n".join(lines) + "\n\n" if lines else ""
 
 
 @dataclass(frozen=True)
@@ -191,9 +218,10 @@ class EmbeddingDimensionError(ValueError):
 async def embed_chunks(
     session,
     chunks: list[str],
+    header: str = "",
     model: str | None = None,
 ) -> tuple[str, list[list[float]], float]:
-    """Embed a list of chunk texts (documents: no query prefix).
+    """Embed a list of chunk texts (documents: no query prefix), each prefixed with ``header``.
 
     Returns ``(model_used, embeddings, cost)``. The model is read from the
     `embedding_model` Setting unless overridden, and is returned alongside
@@ -210,7 +238,7 @@ async def embed_chunks(
     async with OpenRouterClient(api_key=api_key) as client:
         for start in range(0, len(chunks), EMBED_BATCH_SIZE):
             vectors, batch_cost = await client.embed_batch_with_cost(
-                resolved_model, chunks[start : start + EMBED_BATCH_SIZE], dimensions
+                resolved_model, [header + c for c in chunks[start : start + EMBED_BATCH_SIZE]], dimensions
             )
             embeddings.extend(vectors)
             cost += batch_cost

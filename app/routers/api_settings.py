@@ -11,7 +11,7 @@ from app.adapters.abs import ABSSourceAdapter
 from app.database import get_db
 from app.models.setting import Setting
 from app.services import notify, reembed, setting_keys
-from app.services.settings_service import SettingsService
+from app.services.settings_service import SettingsService, get_embedding_model
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +93,7 @@ async def update_settings(
             detail=f"embedding_dimensions must be one of {list(setting_keys.SUPPORTED_EMBEDDING_DIMENSIONS)}",
         )
     embedding_model_changed_to: str | None = None
+    embedding_dimensions_changed = False
     for key, value in body.items():
         if key in VALID_KEYS:
             existing = await db.get(Setting, key)
@@ -105,9 +106,14 @@ async def update_settings(
                 db.add(Setting(key=key, value=value))
             if key == "embedding_model" and value and value != old_value:
                 embedding_model_changed_to = value
+            if key == setting_keys.EMBEDDING_DIMENSIONS and value != (old_value or ""):
+                embedding_dimensions_changed = True
     await db.commit()
 
     response: dict = {"status": "saved"}
+    # Re-embeds (paid) only start here, on an explicit change, never at startup.
+    if embedding_dimensions_changed and not embedding_model_changed_to:
+        embedding_model_changed_to = await get_embedding_model(db)
     if embedding_model_changed_to:
         result = await reembed.trigger_reembed(embedding_model_changed_to)
         response["reembed"] = result

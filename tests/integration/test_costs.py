@@ -220,7 +220,7 @@ async def test_pipeline_adds_embed_cost_and_keeps_failed_run_cost(db_session, po
     async def summarize(session, text, language):
         return "summary", 0.5
 
-    async def embed(session, texts):
+    async def embed(session, texts, header=""):
         return "test-embed", [], 0.125
 
     monkeypatch.setattr(RSSSourceAdapter, "fetch_audio", fetch)
@@ -287,7 +287,7 @@ async def test_reprocess_spend_lands_in_its_own_month(db_session, podcasts, monk
     async def summarize(session, text, language):
         return "summary", 0.5
 
-    async def embed(session, texts):
+    async def embed(session, texts, header=""):
         return "test-embed", [], 0.0
 
     monkeypatch.setattr(RSSSourceAdapter, "fetch_audio", fetch)
