@@ -3,17 +3,36 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.models.episode import Episode
 from app.models.portal import Portal
-from app.routers.api_episodes import episode_chunks, episode_detail, list_episodes_query
+from app.models.transcript import Transcript
+from app.routers.api_episodes import episode_chunks, list_episodes_query
 from app.routers.api_insights import list_topics_query, topic_episodes_query
 from app.routers.api_search import run_search
 from app.services.rag import ask_question
 
 router = APIRouter()
+
+PUBLIC_EPISODE_FIELDS = (
+    "id",
+    "podcast_id",
+    "podcast_title",
+    "title",
+    "description",
+    "duration_seconds",
+    "published_at",
+    "media_type",
+    "transcript_char_count",
+    "transcript_word_count",
+)
+
+
+def _public_episode(item: dict) -> dict:
+    return {k: item.get(k) for k in PUBLIC_EPISODE_FIELDS}
 
 
 def scope_podcast_ids(portal_ids: list[str], requested: list[str] | None) -> list[str] | None:
@@ -71,7 +90,6 @@ async def portal_search(
 @router.get("/api/episodes")
 async def portal_list_episodes(
     podcast_ids: str | None = None,
-    status: str | None = None,
     media_type: str | None = None,
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
@@ -85,12 +103,13 @@ async def portal_list_episodes(
             ids = [UUID(s) for s in scoped]
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Invalid UUID in podcast_ids") from exc
-    return await list_episodes_query(db, ids, None, status, media_type, limit, offset)
+    rows = await list_episodes_query(db, ids, None, "ready", media_type, limit, offset)
+    return [_public_episode(r) for r in rows]
 
 
 async def _scoped_episode(db: AsyncSession, episode_id: UUID, portal_ids: list[str]) -> Episode:
     episode = await db.get(Episode, episode_id)
-    if not episode or not _in_scope(portal_ids, episode.podcast_id):
+    if not episode or episode.status != "ready" or not _in_scope(portal_ids, episode.podcast_id):
         raise HTTPException(status_code=404, detail="not found")
     return episode
 
@@ -102,7 +121,17 @@ async def portal_get_episode(
     db: AsyncSession = Depends(get_db),
 ):
     episode = await _scoped_episode(db, episode_id, portal_ids)
-    return await episode_detail(db, episode)
+    transcript = (await db.execute(select(Transcript).where(Transcript.episode_id == episode.id))).scalar_one_or_none()
+    return {
+        "id": str(episode.id),
+        "podcast_id": str(episode.podcast_id),
+        "title": episode.title,
+        "description": episode.description,
+        "duration_seconds": episode.duration_seconds,
+        "published_at": episode.published_at.isoformat() if episode.published_at else None,
+        "media_type": episode.media_type,
+        "transcript": {"full_text": transcript.full_text, "summary": transcript.summary} if transcript else None,
+    }
 
 
 @router.get("/api/episodes/{episode_id}/chunks")

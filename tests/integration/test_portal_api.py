@@ -198,3 +198,37 @@ async def test_empty_portal_scope_sees_everything(portal_client_unscoped, seeded
     ids = {x["episode_id"] for x in r.json()["results"]}
     assert {str(seeded_A_and_B["EA"].id), str(seeded_A_and_B["EB"].id)} <= ids
     assert (await portal_client_unscoped.get(f"/api/episodes/{seeded_A_and_B['EB'].id}")).status_code == 200
+
+
+ADMIN_FIELDS = {"error_message", "cost", "model_used", "abs_item_id", "abs_episode_id", "status", "queued"}
+
+
+async def test_portal_episode_responses_have_only_public_fields(portal_client_scoped_to_A, seeded_A_and_B):
+    c = portal_client_scoped_to_A
+    listed = (await c.get("/api/episodes", params={"status": "ready"})).json()
+    assert listed
+    for item in listed:
+        assert not ADMIN_FIELDS & item.keys()
+    detail = (await c.get(f"/api/episodes/{seeded_A_and_B['EA'].id}")).json()
+    assert not ADMIN_FIELDS & detail.keys()
+    assert detail["transcript"]["full_text"]
+
+
+async def test_portal_hides_non_ready_episodes(portal_client_scoped_to_A, seeded_A_and_B, db_session):
+    failed = Episode(
+        id=uuid.uuid4(),
+        podcast_id=seeded_A_and_B["A"].id,
+        guid=f"g-{uuid.uuid4()}",
+        title="failed one",
+        audio_url="https://example.com/f.mp3",
+        status="failed",
+        error_message="secret upstream error /etc/path",
+        media_type="podcast",
+    )
+    db_session.add(failed)
+    await db_session.flush()
+    c = portal_client_scoped_to_A
+    listed = (await c.get("/api/episodes", params={"status": "failed"})).json()
+    assert str(failed.id) not in {e["id"] for e in listed}
+    assert (await c.get(f"/api/episodes/{failed.id}")).status_code == 404
+    assert (await c.get(f"/api/episodes/{failed.id}/chunks")).status_code == 404
