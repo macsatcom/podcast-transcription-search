@@ -6,9 +6,10 @@ from unittest.mock import AsyncMock, patch
 
 import numpy as np
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 import app.services.clustering as clustering
+from app.models.cost_event import CostEvent
 from app.models.episode import Episode
 from app.models.podcast import Podcast
 from app.models.setting import Setting
@@ -171,3 +172,67 @@ async def test_clustering_under_2048_with_mixed_corpus(db_session, committed, mo
     for topic in topics:
         assert len(topic.embedding) == 2048
         assert all(r["text"].startswith("chunk 2048") for r in topic.representative_chunks)
+
+
+async def test_pipeline_rejects_wrong_length_vectors_before_insert(db_session, committed, tmp_path, monkeypatch):
+    episode_id = (await _episode(db_session, committed, [], status="new")).id
+    await db_session.commit()
+
+    async def fake_key(session=None):
+        return "k"
+
+    monkeypatch.setattr(embedder, "get_api_key", fake_key)
+    monkeypatch.setattr("app.services.notify.spawn", lambda coro: coro.close())
+    try:
+        with (
+            patch.object(pipeline, "RSSSourceAdapter") as adapter_cls,
+            patch.object(pipeline, "transcribe_audio", new_callable=AsyncMock) as transcribe,
+            patch.object(pipeline, "generate_summary", new_callable=AsyncMock) as summarize,
+            patch("app.services.embedder.OpenRouterClient") as client_cls,
+        ):
+            adapter_cls.return_value.fetch_audio = AsyncMock(return_value=tmp_path / "missing.bin")
+            transcribe.return_value = ("ord " * 600, [], "whisper", 0.0)
+            summarize.return_value = ("summary", 0.0)
+            # Provider ignores `dimensions` and returns its native size.
+            _fake_client(client_cls).embed_batch_with_cost = AsyncMock(
+                side_effect=lambda m, batch, d: ([[0.1] * 3072 for _ in batch], 0.01)
+            )
+
+            await pipeline.process_episode(episode_id)
+
+        status, error = (
+            await db_session.execute(select(Episode.status, Episode.error_message).where(Episode.id == episode_id))
+        ).one()
+        assert status == "error"
+        assert "expected 2048" in error
+        chunks = await db_session.scalar(
+            select(func.count())
+            .select_from(TranscriptChunk)
+            .join(Transcript, Transcript.id == TranscriptChunk.transcript_id)
+            .where(Transcript.episode_id == episode_id)
+        )
+        assert chunks == 0
+        embed_cost = await db_session.scalar(
+            select(func.sum(CostEvent.amount)).where(CostEvent.episode_id == episode_id, CostEvent.stage == "embed")
+        )
+        assert embed_cost == pytest.approx(0.01)
+    finally:
+        await db_session.execute(delete(CostEvent).where(CostEvent.episode_id == episode_id))
+        await db_session.commit()
+
+
+async def test_topic_create_rejects_wrong_length_embedding(client, db_session, committed, monkeypatch):
+    async def fake_key(session=None):
+        return "k"
+
+    monkeypatch.setattr("app.routers.api_insights.get_api_key", fake_key)
+    with patch("app.routers.api_insights.OpenRouterClient") as cls:
+        _fake_client(cls).embed = AsyncMock(return_value=[0.1] * 3072)
+        resp = await client.post("/api/insights/topics/create", json={"label": "Kaffe"})
+
+    assert resp.status_code == 502
+    assert "expected 2048" in resp.json()["detail"]
+    assert (
+        await db_session.scalar(select(func.count()).select_from(TopicCluster).where(TopicCluster.label == "Kaffe"))
+        == 0
+    )

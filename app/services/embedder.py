@@ -179,6 +179,15 @@ def chunk_transcript(
     return chunk_text(full_text)
 
 
+class EmbeddingDimensionError(ValueError):
+    """Vectors came back at the wrong length. Carries the cost already spent."""
+
+    def __init__(self, message: str, model: str, cost: float):
+        super().__init__(message)
+        self.model = model
+        self.cost = cost
+
+
 async def embed_chunks(
     session,
     chunks: list[str],
@@ -205,4 +214,12 @@ async def embed_chunks(
             )
             embeddings.extend(vectors)
             cost += batch_cost
+    if resolved_model == config.model:
+        wrong = {len(v) for v in embeddings} - {config.dimensions}
+        if wrong:
+            raise EmbeddingDimensionError(
+                f"{resolved_model} returned {sorted(wrong)}-dim embeddings, expected {config.dimensions}",
+                resolved_model,
+                cost,
+            )
     return resolved_model, embeddings, cost

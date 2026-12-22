@@ -18,6 +18,7 @@ import html
 import logging
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.embedder import get_embedding_config
@@ -76,15 +77,36 @@ def _safe_lang(language: str) -> str:
     return language if language in _FTS_LANG_WHITELIST else "simple"
 
 
-async def enable_iterative_hnsw_scan(session: AsyncSession) -> None:
-    """Let the partial HNSW index return more than ef_search (40) rows.
+# pgvector's hnsw.ef_search upper bound.
+HNSW_EF_SEARCH_MAX = 1000
 
-    Without this the index scan stops after ef_search candidates, so filters
-    (model, podcast scope, threshold) and a candidate pool above 40 silently
-    lose matches. strict_order keeps exact distance order (pgvector >= 0.8).
-    Transaction-local.
+_scan_settings_warned = False
+
+
+async def _set_local(session: AsyncSession, name: str, value: str) -> bool:
+    """Transaction-local set_config in a savepoint, so an unknown parameter can't abort the search."""
+    try:
+        async with session.begin_nested():
+            await session.execute(text("SELECT set_config(:name, :value, true)"), {"name": name, "value": value})
+        return True
+    except DBAPIError:
+        return False
+
+
+async def enable_iterative_hnsw_scan(session: AsyncSession, candidate_pool: int) -> None:
+    """Let the partial HNSW index return more than the default 40 candidates.
+
+    Filters (model, podcast scope, threshold) run after the approximate scan,
+    which otherwise stops at ef_search rows. iterative_scan (pgvector >= 0.8)
+    keeps scanning; a larger ef_search is the version-independent fallback.
     """
-    await session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+    global _scan_settings_warned
+    ef_search = str(min(max(candidate_pool, 40), HNSW_EF_SEARCH_MAX))
+    ok = await _set_local(session, "hnsw.iterative_scan", "strict_order")
+    ok = await _set_local(session, "hnsw.ef_search", ef_search) and ok
+    if not ok and not _scan_settings_warned:
+        _scan_settings_warned = True
+        logger.warning("Could not apply HNSW scan settings; semantic results may be truncated (pgvector < 0.8?)")
 
 
 def _vector_literal(values: list[float]) -> str:
@@ -277,7 +299,7 @@ async def search_semantic(
         LIMIT :candidate_pool
     """)
 
-    await enable_iterative_hnsw_scan(session)
+    await enable_iterative_hnsw_scan(session, SEMANTIC_CANDIDATE_POOL)
     result = await session.execute(sql, params)
     rows = result.fetchall()
 

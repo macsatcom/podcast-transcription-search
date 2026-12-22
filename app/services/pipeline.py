@@ -16,7 +16,7 @@ from app.models.cost_event import CostEvent
 from app.models.episode import Episode
 from app.models.transcript import Transcript, TranscriptChunk
 from app.services import notify
-from app.services.embedder import chunk_transcript, embed_chunks
+from app.services.embedder import EmbeddingDimensionError, chunk_transcript, embed_chunks
 from app.services.setting_keys import DEFAULT_SUMMARIZATION_MODEL, SUMMARIZATION_MODEL
 from app.services.settings_service import SettingsService
 from app.services.summarize import generate_summary
@@ -211,9 +211,15 @@ async def process_episode(episode_id):
 
             chunks = chunk_transcript(full_text, segments)
             chunk_texts = [c.text for c in chunks]
-            model_used_embed, embeddings, embed_cost = await _run_with_timeout(
-                embed_chunks(session, chunk_texts), "indexing"
-            )
+            try:
+                model_used_embed, embeddings, embed_cost = await _run_with_timeout(
+                    embed_chunks(session, chunk_texts), "indexing"
+                )
+            except EmbeddingDimensionError as exc:
+                # Paid for but unusable: keep the ledger row, insert nothing.
+                _add_cost(session, episode, "embed", exc.model, exc.cost)
+                await session.commit()
+                raise
             _add_cost(session, episode, "embed", model_used_embed, embed_cost)
             await session.commit()
             embedding_dim = len(embeddings[0]) if embeddings else None

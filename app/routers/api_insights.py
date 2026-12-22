@@ -1,7 +1,7 @@
 import asyncio
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -197,6 +197,12 @@ async def create_topic(body: dict, db: AsyncSession = Depends(get_db)):
 
     async with OpenRouterClient(api_key=api_key) as client:
         embedding = await client.embed(config.model, label, dimensions=config.request_dimensions)
+
+    if len(embedding) != config.dimensions:
+        raise HTTPException(
+            status_code=502,
+            detail=f"{config.model} returned a {len(embedding)}-dim embedding, expected {config.dimensions}",
+        )
 
     topic = TopicCluster(label=label, embedding=embedding, source="manual")
     db.add(topic)

@@ -11,6 +11,9 @@ two Settings rows that the UI can poll:
 - `reembed_status`: "idle" | "running" | "error"
 - `reembed_progress`: f"{done}/{total}" (or "0/0" when idle)
 
+After a large re-embed, run `VACUUM ANALYZE transcript_chunks`: the HNSW
+indexes keep tombstones for every replaced vector until vacuumed.
+
 The job is idempotent — chunks already at the target model and dimension are skipped, so a
 restart-mid-run resumes naturally.
 """
@@ -58,8 +61,7 @@ def _pending(target_model: str, target_dim: int | None):
     return or_(TranscriptChunk.embedding_model != target_model, TranscriptChunk.embedding_dim != target_dim)
 
 
-async def _count_pending(session, target_model: str) -> int:
-    target_dim = await _target_dim(session, target_model)
+async def _count_pending(session, target_model: str, target_dim: int | None) -> int:
     result = await session.execute(select(func.count(TranscriptChunk.id)).where(_pending(target_model, target_dim)))
     return int(result.scalar() or 0)
 
@@ -80,11 +82,10 @@ async def get_status() -> dict:
 async def estimate(target_model: str) -> dict:
     """Count chunks/episodes that would be re-embedded under target_model."""
     async with async_session() as session:
-        chunk_count = await _count_pending(session, target_model)
+        target_dim = await _target_dim(session, target_model)
+        chunk_count = await _count_pending(session, target_model, target_dim)
         ep_result = await session.execute(
-            select(func.count(func.distinct(TranscriptChunk.transcript_id))).where(
-                _pending(target_model, await _target_dim(session, target_model))
-            )
+            select(func.count(func.distinct(TranscriptChunk.transcript_id))).where(_pending(target_model, target_dim))
         )
         episode_count = int(ep_result.scalar() or 0)
     return {
@@ -100,15 +101,15 @@ async def _reembed_loop(target_model: str) -> None:
     total_done = 0
     try:
         async with async_session() as session:
-            total = await _count_pending(session, target_model)
+            config = await get_embedding_config(session)
+            dimensions = config.request_dimensions if config.model == target_model else None
+            target_dim = config.dimensions if config.model == target_model else None
+            total = await _count_pending(session, target_model, target_dim)
             await _set_setting(session, STATUS_KEY, "running")
             await _set_setting(session, PROGRESS_KEY, f"0/{total}")
             await _set_setting(session, TARGET_KEY, target_model)
             await session.commit()
             api_key = await get_api_key(session)
-            config = await get_embedding_config(session)
-            dimensions = config.request_dimensions if config.model == target_model else None
-            target_dim = config.dimensions if config.model == target_model else None
 
         if total == 0:
             async with async_session() as session:

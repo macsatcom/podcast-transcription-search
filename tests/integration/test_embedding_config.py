@@ -66,10 +66,10 @@ async def test_prefix_applied_to_query_not_to_chunks(clean, monkeypatch):
 
     with patch("app.services.embedder.OpenRouterClient") as cls:
         instance = _fake_client(cls)
-        instance.embed_batch_with_cost = AsyncMock(return_value=([[0.0], [1.0]], 0.5))
+        instance.embed_batch_with_cost = AsyncMock(return_value=([[0.0] * 3072, [1.0] * 3072], 0.5))
         _, vectors, cost = await embedder.embed_chunks(clean, ["a", "b"])
     instance.embed_batch_with_cost.assert_awaited_once_with("openai/text-embedding-3-large", ["a", "b"], None)
-    assert vectors == [[0.0], [1.0]]
+    assert vectors == [[0.0] * 3072, [1.0] * 3072]
     assert cost == 0.5
 
 
@@ -81,10 +81,12 @@ async def test_embed_chunks_batches_and_sums_cost(clean, monkeypatch):
     texts = [str(i) for i in range(embedder.EMBED_BATCH_SIZE + 1)]
     with patch("app.services.embedder.OpenRouterClient") as cls:
         instance = _fake_client(cls)
-        instance.embed_batch_with_cost = AsyncMock(side_effect=lambda m, batch, d: ([[float(t)] for t in batch], 0.25))
+        instance.embed_batch_with_cost = AsyncMock(
+            side_effect=lambda m, batch, d: ([[float(t)] * 3072 for t in batch], 0.25)
+        )
         _, vectors, cost = await embedder.embed_chunks(clean, texts)
     assert instance.embed_batch_with_cost.await_count == 2
-    assert vectors == [[float(t)] for t in texts]
+    assert vectors == [[float(t)] * 3072 for t in texts]
     assert cost == 0.5
 
 

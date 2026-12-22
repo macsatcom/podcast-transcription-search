@@ -138,7 +138,7 @@ async def _retrieve_candidates(
         LIMIT :limit
     """)
 
-    await enable_iterative_hnsw_scan(session)
+    await enable_iterative_hnsw_scan(session, RAG_CANDIDATE_POOL)
     result = await session.execute(sql, params)
     rows = result.fetchall()
 

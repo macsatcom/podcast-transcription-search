@@ -314,3 +314,35 @@ async def test_semantic_ignores_chunks_of_other_dimension(client, db_session, ne
 
     assert resp.status_code == 200
     assert [r["episode_id"] for r in resp.json()["results"]] == [str(new.id)]
+
+
+@pytest.mark.asyncio
+async def test_semantic_search_survives_rejected_scan_settings(client, db_session, monkeypatch):
+    """An old pgvector without hnsw.iterative_scan must not break search."""
+    from app.services import searcher
+
+    real_set_local = searcher._set_local
+    results = []
+
+    async def bogus_set_local(session, name, value):
+        ok = await real_set_local(session, "hnsw.no_such_setting", value)
+        results.append(ok)
+        return ok
+
+    monkeypatch.setattr(searcher, "_set_local", bogus_set_local)
+    vector = [0.1] * EMBED_DIM
+    db_session.add(Setting(key="openrouter_api_key", value="test-key"))
+    await db_session.flush()
+    episode = await _seed_ready_episode(db_session, text_body="a discussion about coffee", embedding=vector)
+
+    with patch("app.services.searcher.OpenRouterClient") as mock_client_cls:
+        instance = mock_client_cls.return_value
+        instance.__aenter__ = AsyncMock(return_value=instance)
+        instance.__aexit__ = AsyncMock(return_value=None)
+        instance.embed = AsyncMock(return_value=vector)
+
+        resp = await client.get("/api/search?q=coffee&mode=semantic")
+
+    assert resp.status_code == 200
+    assert results and not any(results)
+    assert str(episode.id) in [r["episode_id"] for r in resp.json()["results"]]
