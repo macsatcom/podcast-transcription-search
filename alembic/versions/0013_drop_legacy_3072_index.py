@@ -15,7 +15,7 @@ Create Date: 2026-12-22
 from __future__ import annotations
 
 from alembic import op
-from app.services.cutover import DROP_LEGACY_3072_INDEX_SQL
+from app.services.cutover import DROP_LEGACY_3072_INDEX_SQL, LEGACY_3072_INDEX_SQL
 
 revision = "0013_drop_legacy_3072_index"
 down_revision = "0012_flexible_embedding_dims"
@@ -28,19 +28,4 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute(
-        """
-        DO $$
-        BEGIN
-            CREATE INDEX IF NOT EXISTS ix_chunks_embedding_3072
-            ON transcript_chunks
-            USING hnsw ((embedding::halfvec(3072)) halfvec_cosine_ops)
-            WITH (m = 16, ef_construction = 64)
-            WHERE embedding_dim = 3072;
-        EXCEPTION WHEN others THEN
-            RAISE WARNING
-                'Could not create 3072 hnsw index on transcript_chunks.embedding: %',
-                SQLERRM;
-        END $$
-        """
-    )
+    op.execute(LEGACY_3072_INDEX_SQL)

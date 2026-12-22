@@ -36,6 +36,20 @@ logger = logging.getLogger(__name__)
 
 PREVIOUS_KEYS = (EMBEDDING_PREVIOUS_MODEL, EMBEDDING_PREVIOUS_DIMENSIONS)
 
+# The 0005 index definition; shared by 0013's downgrade and the test safety net.
+LEGACY_3072_INDEX_SQL = """
+DO $$
+BEGIN
+    CREATE INDEX IF NOT EXISTS ix_chunks_embedding_3072
+    ON transcript_chunks
+    USING hnsw ((embedding::halfvec(3072)) halfvec_cosine_ops)
+    WITH (m = 16, ef_construction = 64)
+    WHERE embedding_dim = 3072;
+EXCEPTION WHEN others THEN
+    RAISE WARNING 'Could not create 3072 hnsw index on transcript_chunks.embedding: %', SQLERRM;
+END $$
+"""
+
 # Shared with migration 0013 and "Finish cutover". Keeps the index while any 3072
 # rows remain, when the table is empty (fresh install), or when the configured
 # dims are effectively 3072 (explicit '3072', or empty dims with the legacy

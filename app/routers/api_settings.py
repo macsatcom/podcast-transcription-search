@@ -124,7 +124,7 @@ async def update_settings(
 
 
 async def _cutover_in_progress() -> bool:
-    return (await reembed.get_status())["status"] in ("running", "paused", "interrupted")
+    return (await reembed.get_status())["status"] in ("running", "paused", "interrupted", "error")
 
 
 @router.get("/auth")

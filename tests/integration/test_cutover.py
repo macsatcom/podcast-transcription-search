@@ -430,7 +430,7 @@ def test_mmr_dual_read_interleaves_models_despite_cosine_scales():
 
 async def test_effective_change_refused_during_cutover(client, db_session, clean_settings):
     # Stored "running" with no task is reported as "interrupted".
-    for status in ("running", "paused"):
+    for status in ("running", "paused", "error"):
         await _set_status(status)
         resp = await client.put("/api/settings", json={"embedding_model": NEW})
         assert resp.status_code == 409, status
@@ -503,28 +503,23 @@ async def test_previous_embed_failure_falls_back_to_current_read(client, db_sess
     assert {s["episode_id"] for s in result["sources"]} == {corpus["new"]}
 
 
-async def test_finish_vacuums_in_background(client, db_session, corpus):
+async def test_finish_vacuums_in_background(client, db_session, corpus, monkeypatch):
+    # Never drop the real index here; the drop path is covered by rolled-back-transaction tests.
+    monkeypatch.setattr(cutover, "DROP_LEGACY_3072_INDEX_SQL", "SELECT 1")
     await db_session.execute(
         text("DELETE FROM transcript_chunks WHERE transcript_id IN (SELECT id FROM transcripts WHERE episode_id = :e)"),
         {"e": corpus["old"]},
     )
     await db_session.execute(delete(Setting).where(Setting.key.in_(cutover.PREVIOUS_KEYS)))
     await db_session.commit()
-    try:
-        resp = await client.post("/api/settings/reembed/finish")
-        assert resp.status_code == 202 and resp.json()["vacuum"] == "running"
-        await cutover._vacuum_task
-        assert (await reembed.get_status())["vacuum"] == "done"
-    finally:
-        # The drop may have applied to the shared test DB: restore the 0005 index.
-        await db_session.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_chunks_embedding_3072 ON transcript_chunks "
-                "USING hnsw ((embedding::halfvec(3072)) halfvec_cosine_ops) "
-                "WITH (m = 16, ef_construction = 64) WHERE embedding_dim = 3072"
-            )
-        )
-        await db_session.commit()
+    resp = await client.post("/api/settings/reembed/finish")
+    assert resp.status_code == 202 and resp.json() == {
+        "status": "finished",
+        "legacy_3072_index": True,
+        "vacuum": "running",
+    }
+    await cutover._vacuum_task
+    assert (await reembed.get_status())["vacuum"] == "done"
 
 
 async def test_dual_read_respects_portal_scope_and_ready_only(db_session, corpus):

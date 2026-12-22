@@ -54,6 +54,16 @@ async def test_engine():
     await engine.dispose()
 
 
+@pytest_asyncio.fixture(scope="session", autouse=True)
+async def legacy_3072_index_safety_net(test_engine):
+    """Runs after the schema exists: the 3072 index must always be present for tests."""
+    from app.services.cutover import LEGACY_3072_INDEX_SQL
+
+    async with test_engine.begin() as conn:
+        await conn.execute(text(LEGACY_3072_INDEX_SQL))
+    yield
+
+
 @pytest_asyncio.fixture
 async def db_session(test_engine):
     async with async_sessionmaker(test_engine, expire_on_commit=False)() as session:
