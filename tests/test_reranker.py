@@ -1,3 +1,4 @@
+import asyncio
 import json
 from unittest.mock import AsyncMock, patch
 
@@ -53,7 +54,8 @@ async def test_rerank_falls_back_on_exception():
 @pytest.mark.asyncio
 async def test_rerank_falls_back_on_timeout():
     async def slow(*a, **k):
-        raise TimeoutError
+        await asyncio.sleep(1)
+        return {"choices": [{"message": {"content": _reply([{"id": "b", "score": 9}])}}]}
 
     client = AsyncMock()
     client._post = slow

@@ -35,7 +35,7 @@ async def run_search(
     media_type: str | None,
     limit: int,
     ready_only: bool = False,
-    allow_rerank: bool = True,
+    rerank_source: str = "admin",
 ) -> dict:
     """Thin wrapper kept for the portal; pid_list=None means all podcasts, [] means no results."""
     return await hybrid_search(
@@ -49,5 +49,5 @@ async def run_search(
         media_type=media_type,
         limit=limit,
         ready_only=ready_only,
-        allow_rerank=allow_rerank,
+        rerank_source=rerank_source,
     )

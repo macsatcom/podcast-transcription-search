@@ -325,3 +325,32 @@ async def test_portal_rerank_is_opt_in(portal_client_unscoped, db_session, porta
     assert r.status_code == 200 and r.json()["total"] == 2
     assert r.json()["reranked"] is expected
     assert mock.called is expected
+
+
+async def test_portal_skips_rerank_when_slots_busy_but_admin_still_reranks(portal_client_unscoped, client, db_session):
+    from app.models.setting import Setting
+    from app.services import hybrid
+
+    db_session.add_all(
+        [
+            Setting(key="openrouter_api_key", value="k"),
+            Setting(key="rerank_model", value="x/flash"),
+            Setting(key="rerank_portal", value="true"),
+        ]
+    )
+    await db_session.flush()
+    mock = AsyncMock(side_effect=lambda client, model, query, items: list(items))
+    params = {"q": "shared", "mode": "fts", "language": "simple"}
+    with patch("app.services.hybrid.rerank", mock):
+        for _ in range(hybrid.PORTAL_RERANK_CONCURRENCY):
+            await hybrid._portal_rerank_slots.acquire()
+        try:
+            portal = await portal_client_unscoped.get("/api/search", params=params)
+            assert portal.json()["reranked"] is False
+            mock.assert_not_called()
+            admin = await client.get("/api/search", params=params)
+            assert admin.json()["reranked"] is True
+            mock.assert_called_once()
+        finally:
+            for _ in range(hybrid.PORTAL_RERANK_CONCURRENCY):
+                hybrid._portal_rerank_slots.release()
