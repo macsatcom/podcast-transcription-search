@@ -336,3 +336,43 @@ async def test_run_clustering_assigns_episodes_by_mean_vector(db_session, monkey
         else:
             s.value = previous
         await db_session.commit()
+
+
+def _unit(*xs):
+    v = np.array(xs, dtype=np.float32)
+    return v / np.linalg.norm(v)
+
+
+def test_assign_topics_hybrid_threshold():
+    centroids = np.stack([_unit(1, 0, 0), _unit(0, 1, 0)])
+    matrix = np.stack(
+        [
+            # loose clusters (member score ~0.64) so the threshold stays low
+            _unit(1, 0, 1.2),  # 0 member of topic 0
+            _unit(1, 0, -1.2),  # 1 member of topic 0
+            _unit(0, 1, 1.2),  # 2 member of topic 1
+            _unit(0, 1, -1.2),  # 3 member of topic 1
+            _unit(1, 1, 0),  # 4 member of topic 0, but between both centroids (0.707 each)
+            _unit(0.9, 0.1, 0.1),  # 5 noise, close to topic 0
+            _unit(0, 0, 1),  # 6 noise, far away
+        ]
+    )
+    labels = np.array([0, 0, 1, 1, 0, -1, -1])
+
+    result = clustering.assign_topics(matrix, centroids, labels)
+    pairs = {(e, k) for e, k, _ in result}
+
+    assert len(pairs) == len(result)  # no duplicates
+    assert {(0, 0), (1, 0), (2, 1), (3, 1), (4, 0)} <= pairs  # members keep their topic
+    assert (4, 1) in pairs  # between two centroids → both topics
+    assert (5, 0) in pairs  # close noise episode joins
+    assert not any(e == 6 for e, _ in pairs)  # far noise gets nothing
+    assert all(0.0 <= s <= 1.0 for _, _, s in result)
+
+
+def test_assign_topics_members_kept_even_with_low_score():
+    centroids = np.stack([_unit(1, 0)])
+    matrix = np.stack([_unit(1, 0), _unit(1, 0), _unit(-1, 0.01)])
+    result = clustering.assign_topics(matrix, centroids, np.array([0, 0, 0]))
+    assert {(e, k) for e, k, _ in result} == {(0, 0), (1, 0), (2, 0)}
+    assert all(0.0 <= s <= 1.0 for _, _, s in result)

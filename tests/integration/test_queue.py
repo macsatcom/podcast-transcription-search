@@ -277,3 +277,57 @@ async def test_success_after_retry_resets_retry_state(db_session, podcast, monke
     assert ep.status == "ready"
     assert ep.retry_count == 0
     assert ep.next_retry_at is None
+
+
+async def test_pipeline_bulk_inserts_more_chunks_than_one_statement_allows(db_session, podcast, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from sqlalchemy import func, select
+
+    from app.models.transcript import Transcript, TranscriptChunk
+    from app.services import pipeline
+
+    n_chunks = 4100  # 9 params/chunk would exceed asyncpg's 32,767 limit in one VALUES list
+    ep = await _add_episode(db_session, podcast, "many-chunks")
+    audio = tmp_path / "a.audio"
+    audio.write_bytes(b"audio")
+
+    async def fetch(self, url):
+        return audio
+
+    async def transcribe(session, audio):
+        return "text", [], "test-model", 0.0
+
+    async def summarize(session, text, language):
+        return "summary", 0.0
+
+    def chunk(text, segments):
+        return [SimpleNamespace(text=f"c{i}", start_time=float(i), end_time=i + 1.0) for i in range(n_chunks)]
+
+    vec = [0.0] * 3072
+    vec[0] = 1.0
+
+    async def embed(session, texts):
+        return "test-embed", [vec] * len(texts)
+
+    monkeypatch.setattr(RSSSourceAdapter, "fetch_audio", fetch)
+    monkeypatch.setattr(pipeline, "transcribe_audio", transcribe)
+    monkeypatch.setattr(pipeline, "generate_summary", summarize)
+    monkeypatch.setattr(pipeline, "chunk_transcript", chunk)
+    monkeypatch.setattr(pipeline, "embed_chunks", embed)
+    await pipeline.process_episode(ep.id)
+
+    ep = await _reload(db_session, ep)
+    assert ep.status == "ready", ep.error_message
+    count, dims, models = (
+        await db_session.execute(
+            select(
+                func.count(),
+                func.min(TranscriptChunk.embedding_dim),
+                func.count(func.distinct(TranscriptChunk.embedding_model)),
+            )
+            .join(Transcript, Transcript.id == TranscriptChunk.transcript_id)
+            .where(Transcript.episode_id == ep.id)
+        )
+    ).one()
+    assert (count, dims, models) == (n_chunks, 3072, 1)

@@ -6,7 +6,7 @@ Each episode is represented by the mean of its L2-normalized chunk embeddings
 (re-normalized), so HDBSCAN's euclidean metric stays monotonic with cosine
 distance. Episode vectors are reduced with PCA (at most 50 components) before
 HDBSCAN, which keeps memory and CPU bounded by the episode count rather than
-the chunk count. Each episode therefore belongs to at most one auto topic.
+the chunk count.
 
 We only use chunks whose ``embedding_model`` matches the current configured
 model — mixing dimensions or embedding spaces produces meaningless geometry.
@@ -18,8 +18,10 @@ Outputs:
       ``{episode_id, podcast_id, chunk_id, text, start_time, end_time}``:
       the member chunks closest to the centroid (top 5), fetched only for
       the final clusters.
-    * ``EpisodeTopic`` rows — one per member episode; ``score`` is the cosine
-      similarity of the episode vector to the centroid, clipped to [0, 1].
+    * ``EpisodeTopic`` rows — every HDBSCAN member, plus any other episode whose
+      cosine to the centroid clears the topic threshold (see ``assign_topics``),
+      so an episode can belong to several topics. ``score`` is that cosine,
+      clipped to [0, 1].
 """
 
 import asyncio
@@ -46,6 +48,7 @@ LABEL_MODEL = "openai/gpt-4o-mini"
 REPRESENTATIVES_PER_CLUSTER = 5
 LABEL_CONTEXT_CHARS = 2400
 PCA_COMPONENTS = 50
+MIN_EXTRA_SCORE = 0.5
 _clustering_lock = asyncio.Lock()
 
 
@@ -67,6 +70,20 @@ def reduce_dimensions(matrix: np.ndarray) -> np.ndarray:
     n_samples, n_features = matrix.shape
     n_components = min(PCA_COMPONENTS, n_samples - 1, n_features)
     return PCA(n_components=n_components, random_state=0).fit_transform(matrix)
+
+
+def assign_topics(matrix: np.ndarray, centroids: np.ndarray, labels: np.ndarray) -> list[tuple[int, int, float]]:
+    """Members keep their cluster; any other episode (noise included) joins
+    topic k when its cosine to centroid k is at least
+    max(MIN_EXTRA_SCORE, 10th percentile of cluster k's member scores)."""
+    sims = np.clip(matrix @ centroids.T, 0.0, 1.0)
+    result: list[tuple[int, int, float]] = []
+    for k in range(centroids.shape[0]):
+        members = labels == k
+        threshold = max(MIN_EXTRA_SCORE, float(np.percentile(sims[members, k], 10)))
+        for e in np.where(members | (sims[:, k] >= threshold))[0]:
+            result.append((int(e), k, float(sims[e, k])))
+    return result
 
 
 def _normalize(vec: np.ndarray) -> np.ndarray:
@@ -142,11 +159,19 @@ async def _run_clustering_locked():
         await session.execute(delete(TopicCluster).where(TopicCluster.source == "auto"))
         await session.flush()
 
-        for label_id in valid_label_set:
-            indices = np.where(labels == label_id)[0]
-            centroid = _normalize(matrix[indices].mean(axis=0))
-            member_ids = [episode_ids[i] for i in indices]
-            scores = np.clip(matrix[indices] @ centroid, 0.0, 1.0)
+        topic_index = {label_id: k for k, label_id in enumerate(valid_label_set)}
+        topic_labels = np.array([topic_index.get(int(label), -1) for label in labels])
+        centroids = [_normalize(matrix[topic_labels == k].mean(axis=0)) for k in range(len(valid_label_set))]
+        if not centroids:
+            await session.commit()
+            logger.info("Clustering: saved 0 topics")
+            return
+        assignments: dict[int, list[tuple[int, float]]] = {k: [] for k in range(len(centroids))}
+        for e, k, score in assign_topics(matrix, np.stack(centroids), topic_labels):
+            assignments[k].append((e, score))
+
+        for k, centroid in enumerate(centroids):
+            member_ids = [episode_ids[i] for i in np.where(topic_labels == k)[0]]
 
             rep_rows = await session.execute(
                 select(
@@ -188,8 +213,8 @@ async def _run_clustering_locked():
             session.add(topic)
             await session.flush()
 
-            for ep_id, score in zip(member_ids, scores, strict=True):
-                session.add(EpisodeTopic(topic_id=topic.id, episode_id=ep_id, score=round(float(score), 4)))
+            for e, score in assignments[k]:
+                session.add(EpisodeTopic(topic_id=topic.id, episode_id=episode_ids[e], score=round(score, 4)))
 
         await session.commit()
         logger.info("Clustering: saved %d topics", len(valid_label_set))
