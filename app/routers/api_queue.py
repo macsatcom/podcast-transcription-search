@@ -18,6 +18,8 @@ def _serialize(episode: Episode) -> dict:
         "title": episode.title,
         "status": episode.status,
         "error_message": episode.error_message,
+        "retry_count": episode.retry_count,
+        "next_retry_at": episode.next_retry_at.isoformat() if episode.next_retry_at else None,
         "processing_seconds": episode.processing_seconds,
         "media_type": episode.media_type,
         "created_at": episode.created_at.isoformat() if episode.created_at else None,

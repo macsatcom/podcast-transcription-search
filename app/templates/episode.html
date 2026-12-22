@@ -16,6 +16,7 @@
       <span x-show="episode.cost" class="badge badge-gray" x-text="'$' + episode.cost.toFixed(4)"></span>
     </div>
     <p x-show="episode.error_message" class="text-sm text-red mt-2" x-text="episode.error_message"></p>
+    <p x-show="retryLabel(episode)" class="text-sm text-secondary mt-1" x-text="retryLabel(episode)"></p>
     <button x-show="episode.status === 'new' || episode.status === 'error'"
             @click="process()" :disabled="processing"
             class="btn btn-primary mt-4" x-text="processing ? 'Processing...' : (episode.status === 'error' ? 'Retry' : 'Process Now')">

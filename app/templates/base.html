@@ -644,6 +644,14 @@
   </main>
 
   <script>
+    function retryLabel(ep) {
+      if (!ep || ep.status !== 'error') return '';
+      if (ep.next_retry_at) {
+        const t = new Date(ep.next_retry_at).toLocaleTimeString('da-DK', {hour: '2-digit', minute: '2-digit'});
+        return 'retry ' + ep.retry_count + '/3 at ' + t;
+      }
+      return ep.retry_count > 3 ? 'gave up after 3 retries' : '';
+    }
     const path = window.location.pathname;
     document.querySelectorAll('.nav-link').forEach(el => {
       el.classList.remove('active');
