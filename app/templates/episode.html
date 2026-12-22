@@ -13,6 +13,7 @@
     <div class="flex items-center gap-3 mt-2">
       <span class="text-sm text-secondary" x-text="(episode.published_at ? new Date(episode.published_at).toLocaleDateString('da-DK', {day:'numeric', month:'short', year:'numeric'}) : '') + ' \u00b7 ' + episode.status"></span>
       <span x-show="episode.processing_seconds" class="badge badge-gray" x-text="Math.round(episode.processing_seconds / 60) + 'm'"></span>
+      <span x-show="episode.queue_hold_at" class="badge badge-gray" title="Removed from the queue; not processed automatically until you process it">held</span>
       <span x-show="episode.cost" class="badge badge-gray" x-text="'$' + episode.cost.toFixed(4)"></span>
     </div>
     <p x-show="episode.error_message" class="text-sm text-red mt-2" x-text="episode.error_message"></p>

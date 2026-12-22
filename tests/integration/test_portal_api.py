@@ -40,6 +40,8 @@ ADMIN_ROUTES = [
     ("get", "/api/saved-searches"),
     ("post", "/api/saved-searches"),
     ("delete", f"/api/saved-searches/{UUID}"),
+    ("post", "/api/queue/remove"),
+    ("post", "/api/queue/clear"),
 ]
 
 
@@ -210,7 +212,16 @@ async def test_empty_portal_scope_sees_everything(portal_client_unscoped, seeded
     assert (await portal_client_unscoped.get(f"/api/episodes/{seeded_A_and_B['EB'].id}")).status_code == 200
 
 
-ADMIN_FIELDS = {"error_message", "cost", "model_used", "abs_item_id", "abs_episode_id", "status", "queued"}
+ADMIN_FIELDS = {
+    "error_message",
+    "cost",
+    "model_used",
+    "abs_item_id",
+    "abs_episode_id",
+    "status",
+    "queued",
+    "queue_hold_at",
+}
 
 
 async def test_portal_episode_responses_have_only_public_fields(portal_client_scoped_to_A, seeded_A_and_B):

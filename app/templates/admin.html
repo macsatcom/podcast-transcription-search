@@ -123,6 +123,7 @@
               <div class="text-xs text-tertiary" x-text="ep.podcast_title"></div>
               <div class="text-xs text-red" x-show="ep.error_message" x-text="ep.error_message"></div>
               <div class="text-xs text-tertiary" x-show="retryLabel(ep)" x-text="retryLabel(ep)"></div>
+              <span x-show="ep.queue_hold_at" class="badge badge-gray" title="Removed from the queue; not processed automatically until you process it">held</span>
             </div>
             <div style="flex-shrink:0;">
               <button x-show="ep.status === 'error'" @click="retry(ep)" :disabled="busy" class="btn btn-sm">Retry</button>

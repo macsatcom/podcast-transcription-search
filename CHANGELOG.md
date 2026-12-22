@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **Remove from the queue** — remove one, selected or all queued episodes; removed episodes are held and not re-queued automatically until you process them manually (shown with a "held" badge).
 - **Processing concurrency setting** — choose in the admin how many episodes
   are processed at the same time (1–8); changes apply live, without a restart.
 - **Sync now and sync health** — one sync service for RSS and Audiobookshelf,

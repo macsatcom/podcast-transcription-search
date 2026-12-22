@@ -1,9 +1,10 @@
 import asyncio
 import itertools
 import logging
+import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 
 from app.config import settings
 from app.database import async_session
@@ -105,6 +106,7 @@ class EpisodeQueue:
         async with async_session() as session:
             result = await session.execute(
                 select(Episode.id)
+                # An explicit user action: held episodes are included (the worker lifts their hold).
                 .where(Episode.status.in_(["new", "error"]))
                 .order_by(Episode.created_at.asc())
                 .limit(limit)
@@ -124,6 +126,7 @@ class EpisodeQueue:
                 select(Episode)
                 .where(
                     Episode.status == "error",
+                    Episode.queue_hold_at.is_(None),
                     Episode.retry_count <= len(RETRY_DELAYS),
                     Episode.next_retry_at <= now,
                     or_(*(Episode.error_message.startswith(p) for p in TRANSIENT_PREFIXES)),
@@ -145,7 +148,7 @@ class EpisodeQueue:
             result = await session.execute(
                 select(Episode.id)
                 .join(Podcast, Podcast.id == Episode.podcast_id)
-                .where(Episode.status == "new", Podcast.auto_process)
+                .where(Episode.status == "new", Episode.queue_hold_at.is_(None), Podcast.auto_process)
                 .order_by(Episode.created_at.asc())
                 .limit(limit)
             )
@@ -206,6 +209,9 @@ class EpisodeQueue:
                         continue
                     if episode.status not in ("new", "error"):
                         continue
+                    if episode.queue_hold_at is not None and not forced:
+                        # Removed by the user after an automatic path queued it; only a manual run lifts the hold.
+                        continue
                     # Before any retry/forced bookkeeping, so a held run consumes no retry budget.
                     # Held rows keep their status; the regular ticks enqueue them again later.
                     if await budget_reached(session):
@@ -224,6 +230,7 @@ class EpisodeQueue:
                     if forced:
                         episode.retry_count = 0
                         episode.next_retry_at = None
+                        episode.queue_hold_at = None
                         await session.commit()
                     elif episode.status == "error" and not is_retry_eligible(episode, datetime.now(UTC)):
                         # Stale duplicate (or not yet due): only the retry policy or a user may re-run errors.
@@ -341,10 +348,51 @@ class EpisodeQueue:
     def is_manual(self, episode_id: str) -> bool:
         return self._queued_priority.get(episode_id, PRIORITY_AUTO) == PRIORITY_MANUAL
 
-    def clear(self):
-        # A user action: dropped ids keep their DB status (`new`/`error`). `new` rows of
-        # auto-process podcasts are picked up again by enqueue_new_auto; others wait for
-        # the user to queue them again, which is the point of clearing.
+    def remove(self, episode_ids: list) -> int:
+        """Drop queued ids from memory; their heap entries go stale and the worker skips them.
+
+        Ids currently processing are left alone. Returns how many were removed.
+        """
+        removed = 0
+        for eid in map(str, episode_ids):
+            if eid in self._currently_processing or eid not in self._enqueued_ids:
+                continue
+            self._enqueued_ids.discard(eid)
+            self._queued_priority.pop(eid, None)
+            self._queued_seq.pop(eid, None)
+            self._forced_ids.discard(eid)
+            removed += 1
+        return removed
+
+    async def remove_and_hold(self, episode_ids: list) -> tuple[int, list[str]]:
+        """User removal: hold in the DB first, then drop from memory. Returns (removed, skipped_running).
+
+        Hold first so an automatic tick between the two steps can't re-add the id from the DB;
+        a non-forced entry that still slips through is skipped by the worker's hold check.
+        """
+        ids = [str(e) for e in episode_ids]
+        skipped = [eid for eid in ids if eid in self._currently_processing]
+        targets = [eid for eid in ids if eid in self._enqueued_ids and eid not in self._currently_processing]
+        await self._hold(targets)
+        return self.remove(targets), skipped
+
+    @staticmethod
+    async def _hold(episode_ids: list[str]) -> None:
+        uuids = []
+        for eid in episode_ids:
+            try:
+                uuids.append(uuid.UUID(eid))
+            except ValueError:
+                continue
+        if not uuids:
+            return
+        async with async_session() as session:
+            await session.execute(update(Episode).where(Episode.id.in_(uuids)).values(queue_hold_at=func.now()))
+            await session.commit()
+
+    async def clear(self):
+        """Remove every queued id and hold it, so automatic paths don't queue it again."""
+        await self._hold(list(self._enqueued_ids))
         while not self._queue.empty():
             try:
                 self._queue.get_nowait()
@@ -354,7 +402,7 @@ class EpisodeQueue:
         self._queued_priority.clear()
         self._queued_seq.clear()
         self._forced_ids.clear()
-        logger.info("Queue cleared — all items removed")
+        logger.info("Queue cleared — all items removed and held")
 
     def status(self) -> dict:
         return {

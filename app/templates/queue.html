@@ -22,8 +22,11 @@
       <button @click="processAllPending()" class="btn btn-primary btn-sm" :disabled="processingAll"
               x-text="processingAll ? 'Enqueuing...' : 'Process All Pending'">
       </button>
+      <button @click="removeSelected()" class="btn btn-secondary btn-sm" :disabled="removing || selected.length === 0"
+              x-text="'Remove selected (' + selected.length + ')'">
+      </button>
       <button @click="clearQueue()" class="btn btn-danger btn-sm" :disabled="clearing || qm.queue_size === 0"
-              x-text="clearing ? 'Clearing...' : 'Clear Queue'">
+              x-text="clearing ? 'Removing...' : 'Remove all'">
       </button>
       <div class="flex items-center gap-4">
         <span x-show="counts.running > 0" class="flex items-center gap-2 text-sm font-medium" style="color:#539df5;">
@@ -55,15 +58,22 @@
 
     <!-- Queued -->
     <div x-show="queued.length > 0">
-      <h2 class="section-title mb-3">In Queue <span class="text-2xs text-tertiary">(in processing order)</span></h2>
+      <h2 class="section-title mb-3 flex items-center gap-2">
+        <input type="checkbox" title="Select all shown" :checked="allShownSelected()" @change="toggleAllShown($event.target.checked)">
+        In Queue <span class="text-2xs text-tertiary">(in processing order)</span>
+      </h2>
+      <p x-show="removeMessage" class="text-sm text-secondary mb-2" x-text="removeMessage"></p>
       <div class="flex flex-col gap-1">
         <template x-for="(ep, i) in queued" :key="ep.id">
           <a :href="'/episodes/' + ep.id" class="flex items-center gap-3" style="padding:12px 16px;background:var(--bg-surface);border-radius:6px;border:1px solid var(--border-subtle);">
+            <input type="checkbox" class="flex-shrink-0" :checked="selected.includes(ep.id)" @click.stop="toggleSelected(ep.id)">
             <span class="text-2xs text-tertiary flex-shrink-0" style="min-width:2em;text-align:right;" x-text="i + 1"></span>
             <div class="status-dot yellow flex-shrink-0"></div>
             <span class="text-sm truncate flex-1"><span class="font-bold" style="font-size:0.813rem;" x-text="ep.podcast_title + ' '"></span><span class="font-medium" x-text="ep.title"></span></span>
             <span class="badge badge-blue flex-shrink-0" x-show="ep.manual">manual</span>
             <span class="badge badge-yellow flex-shrink-0">queued</span>
+            <button type="button" class="btn btn-ghost btn-sm flex-shrink-0" title="Remove from queue"
+                    @click.prevent.stop="removeIds([ep.id])" x-text="'×'"></button>
           </a>
         </template>
       </div>
@@ -116,6 +126,7 @@ function queueView() {
     running: [], queued: [], error: [], done: [],
     counts: { running: 0, queued: 0, error: 0, done: 0, new_total: 0 },
     qm: {}, pollTimer: null, processingAll: false, clearing: false,
+    selected: [], removing: false, removeMessage: '',
 
     totalItems() { return this.running.length + this.queued.length + this.error.length + this.done.length; },
 
@@ -126,7 +137,38 @@ function queueView() {
       this.processingAll = false;
     },
 
+    toggleSelected(id) {
+      this.selected = this.selected.includes(id) ? this.selected.filter(x => x !== id) : [...this.selected, id];
+    },
+
+    allShownSelected() { return this.queued.length > 0 && this.queued.every(ep => this.selected.includes(ep.id)); },
+
+    toggleAllShown(on) { this.selected = on ? this.queued.map(ep => ep.id) : []; },
+
+    async removeIds(ids) {
+      this.removing = true;
+      try {
+        const r = await fetch('/api/queue/remove', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ episode_ids: ids }),
+        });
+        await alertIfFailed(r);
+        if (r.ok) {
+          const data = await r.json();
+          const skipped = data.skipped_running.length;
+          this.removeMessage = 'Removed ' + data.removed
+            + (skipped ? ' · ' + skipped + (skipped === 1 ? ' was' : ' were') + ' already running' : '');
+          this.selected = this.selected.filter(x => !ids.includes(x));
+        }
+        await this.loadQueue();
+      } catch (e) { console.error('Failed to remove from queue', e); }
+      this.removing = false;
+    },
+
+    removeSelected() { return this.removeIds([...this.selected]); },
+
     async clearQueue() {
+      const n = this.qm.queue_size || 0;
+      if (!confirm('Remove all ' + n + ' queued episodes? They will not be queued again automatically until processed manually.')) return;
       this.clearing = true;
       try { await fetch('/api/queue/clear', { method: 'POST' }); await this.loadQueue(); }
       catch (e) { console.error('Failed to clear queue', e); }
@@ -139,6 +181,8 @@ function queueView() {
         const data = await r.json();
         this.running = data.running; this.queued = data.queued; this.error = data.error; this.done = data.done;
         this.counts = data.counts || {}; this.qm = data.queue_manager || {};
+        const queuedIds = new Set(this.queued.map(ep => ep.id));
+        this.selected = this.selected.filter(id => queuedIds.has(id));
       } catch (e) { console.error('Failed to load queue', e); }
     },
 

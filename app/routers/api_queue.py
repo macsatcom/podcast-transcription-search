@@ -1,4 +1,7 @@
+from uuid import UUID
+
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
@@ -20,6 +23,7 @@ def _serialize(episode: Episode) -> dict:
         "error_message": episode.error_message,
         "retry_count": episode.retry_count,
         "next_retry_at": episode.next_retry_at.isoformat() if episode.next_retry_at else None,
+        "queue_hold_at": episode.queue_hold_at.isoformat() if episode.queue_hold_at else None,
         "processing_seconds": episode.processing_seconds,
         "media_type": episode.media_type,
         "created_at": episode.created_at.isoformat() if episode.created_at else None,
@@ -45,11 +49,7 @@ async def get_queue(db: AsyncSession = Depends(get_db)):
     queued_ids = episode_queue.get_queued_ids()
     if queued_ids:
         shown_ids = queued_ids[:200]
-        queued_query = (
-            select(Episode)
-            .options(joinedload(Episode.podcast))
-            .where(Episode.id.in_(shown_ids))
-        )
+        queued_query = select(Episode).options(joinedload(Episode.podcast)).where(Episode.id.in_(shown_ids))
         queued_result = await db.execute(queued_query)
         by_id = {str(e.id): e for e in queued_result.scalars().all()}
         queued = [
@@ -96,7 +96,17 @@ async def get_queue(db: AsyncSession = Depends(get_db)):
     }
 
 
+class RemoveRequest(BaseModel):
+    episode_ids: list[UUID] = Field(max_length=1000)
+
+
+@router.post("/queue/remove")
+async def remove_from_queue(body: RemoveRequest):
+    removed, skipped = await episode_queue.remove_and_hold(body.episode_ids)
+    return {"removed": removed, "skipped_running": skipped}
+
+
 @router.post("/queue/clear")
 async def clear_queue():
-    episode_queue.clear()
+    await episode_queue.clear()
     return {"status": "cleared"}

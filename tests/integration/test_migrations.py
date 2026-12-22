@@ -224,3 +224,23 @@ async def test_0012_upgrades_a_fixed_3072_schema(test_engine):
     async with test_engine.connect() as conn:
         assert await _column_type(conn, "transcript_chunks") == "vector"
         assert await _column_type(conn, "topic_clusters") == "vector"
+
+
+@pytest.mark.asyncio
+async def test_migration_0015_is_idempotent(test_engine):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("m0015", "alembic/versions/0015_episode_queue_hold.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    async with test_engine.begin() as conn:
+        for _ in range(2):
+            for stmt in mod.UPGRADE_SQL:
+                await conn.execute(text(stmt))
+        cols = {
+            r[0]
+            for r in await conn.execute(
+                text("SELECT column_name FROM information_schema.columns WHERE table_name = 'episodes'")
+            )
+        }
+    assert "queue_hold_at" in cols

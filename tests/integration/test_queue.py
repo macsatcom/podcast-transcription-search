@@ -423,3 +423,170 @@ async def test_upgrade_then_auto_reenqueue_after_run_keeps_newer_entry(db_sessio
     # One run per live enqueue; the re-enqueued target queues behind `other`, not via the stale entry.
     assert ran == [tid, oid, tid]
     assert q.get_queued_ids() == []
+
+
+@pytest.fixture
+async def auto_podcast(db_session):
+    p = Podcast(title="Queue auto test", auto_process=True)
+    db_session.add(p)
+    await db_session.commit()
+    pid = p.id
+    yield p
+    await db_session.rollback()
+    await db_session.execute(delete(Episode).where(Episode.podcast_id == pid))
+    await db_session.execute(delete(Podcast).where(Podcast.id == pid))
+    await db_session.commit()
+
+
+async def test_remove_drops_ids_and_worker_skips_stale_entry(db_session, podcast, monkeypatch):
+    keep = await _add_episode(db_session, podcast, "rm-keep")
+    gone = await _add_episode(db_session, podcast, "rm-gone")
+    ran: list[str] = []
+
+    async def fake_process(episode_id):
+        ran.append(episode_id)
+
+    monkeypatch.setattr(queue_manager, "process_episode", fake_process)
+    q = EpisodeQueue()
+    q._worker_count = 1
+    await q.enqueue_episodes([str(gone.id), str(keep.id)], force=True)
+    assert q.remove([str(gone.id), "not-queued"]) == 1
+    assert q.get_queued_ids() == [str(keep.id)]
+    assert str(gone.id) not in q._forced_ids
+    await q.start()
+    try:
+        await _drain(q)
+    finally:
+        await q.stop()
+    assert ran == [str(keep.id)]
+
+
+async def test_remove_skips_running_episode(db_session, podcast, monkeypatch):
+    ep = await _add_episode(db_session, podcast, "rm-running")
+    q = _idle_queue()
+    q._currently_processing[str(ep.id)] = "rm-running"
+    removed, skipped = await q.remove_and_hold([str(ep.id)])
+    assert (removed, skipped) == (0, [str(ep.id)])
+    assert (await _reload(db_session, ep)).queue_hold_at is None
+
+
+async def test_removed_new_auto_episode_stays_out(db_session, auto_podcast):
+    ep = await _add_episode(db_session, auto_podcast, "rm-auto", status="new")
+    q = _idle_queue()
+    await q.enqueue_new_auto()
+    assert str(ep.id) in q.get_queued_ids()
+    removed, skipped = await q.remove_and_hold([str(ep.id)])
+    assert (removed, skipped) == (1, [])
+    assert (await _reload(db_session, ep)).queue_hold_at is not None
+    await q.enqueue_new_auto()
+    await q.stale_check()
+    await q.start()
+    try:
+        assert str(ep.id) not in q.get_queued_ids()
+    finally:
+        await q.stop()
+
+
+async def test_removed_transient_error_not_retried(db_session, podcast):
+    ep = await _add_episode(
+        db_session,
+        podcast,
+        "rm-err",
+        status="error",
+        error_message="download: 503",
+        retry_count=1,
+        next_retry_at=datetime.now(UTC) - timedelta(seconds=1),
+    )
+    q = _idle_queue()
+    await q.enqueue_retryable_errors()
+    assert str(ep.id) in q.get_queued_ids()
+    await q.remove_and_hold([str(ep.id)])
+    await q.enqueue_retryable_errors()
+    assert str(ep.id) not in q.get_queued_ids()
+
+
+async def test_manual_process_clears_hold_and_runs(db_session, auto_podcast, monkeypatch):
+    ep = await _add_episode(db_session, auto_podcast, "rm-manual", queue_hold_at=datetime.now(UTC))
+    ran: list[str] = []
+
+    async def fake_process(episode_id):
+        ran.append(episode_id)
+
+    monkeypatch.setattr(queue_manager, "process_episode", fake_process)
+    q = EpisodeQueue()
+    q._worker_count = 1
+    await q.start()
+    try:
+        assert str(ep.id) not in q.get_queued_ids()
+        await q.enqueue_episodes([str(ep.id)], force=True)
+        await _drain(q)
+    finally:
+        await q.stop()
+    assert ran == [str(ep.id)]
+    assert (await _reload(db_session, ep)).queue_hold_at is None
+
+
+async def test_held_episode_not_run_by_auto_entry(db_session, podcast, monkeypatch):
+    ep = await _add_episode(db_session, podcast, "rm-race", queue_hold_at=datetime.now(UTC))
+    ran: list[str] = []
+
+    async def fake_process(episode_id):
+        ran.append(episode_id)
+
+    monkeypatch.setattr(queue_manager, "process_episode", fake_process)
+    q = EpisodeQueue()
+    q._worker_count = 1
+    await q.enqueue_episodes([str(ep.id)])
+    await q.start()
+    try:
+        await _drain(q)
+    finally:
+        await q.stop()
+    assert ran == []
+
+
+async def test_clear_holds_everything_dropped(db_session, auto_podcast):
+    ids = [(await _add_episode(db_session, auto_podcast, f"clr-{i}")).id for i in range(2)]
+    q = _idle_queue()
+    await q.enqueue_new_auto()
+    await q.clear()
+    assert q.get_queued_ids() == []
+    db_session.expire_all()
+    for eid in ids:
+        assert (await db_session.get(Episode, eid)).queue_hold_at is not None
+    await q.enqueue_new_auto()
+    assert q.get_queued_ids() == []
+
+
+async def test_remove_endpoint(client, db_session, podcast, monkeypatch):
+    eps = [await _add_episode(db_session, podcast, f"ep-rm-{i}") for i in range(2)]
+    q = _idle_queue()
+    monkeypatch.setattr("app.routers.api_queue.episode_queue", q)
+    await q.enqueue_episodes([str(e.id) for e in eps])
+    q._currently_processing[str(eps[1].id)] = "x"
+    r = await client.post("/api/queue/remove", json={"episode_ids": [str(e.id) for e in eps]})
+    assert r.status_code == 200
+    assert r.json() == {"removed": 1, "skipped_running": [str(eps[1].id)]}
+    assert (await _reload(db_session, eps[0])).queue_hold_at is not None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"episode_ids": "x"},
+        {"episode_ids": ["not-a-uuid"]},
+        {"episode_ids": ["00000000-0000-0000-0000-000000000001"] * 1001},
+    ],
+)
+async def test_remove_endpoint_validation(client, body):
+    assert (await client.post("/api/queue/remove", json=body)).status_code == 422
+
+
+async def test_episode_json_exposes_queue_hold_at(client, db_session, podcast):
+    ep = await _add_episode(db_session, podcast, "hold-json", queue_hold_at=datetime.now(UTC))
+    detail = (await client.get(f"/api/episodes/{ep.id}")).json()
+    assert detail["queue_hold_at"]
+    listed = (await client.get("/api/episodes", params={"podcast_id": str(podcast.id)})).json()
+    items = listed if isinstance(listed, list) else listed.get("items", listed.get("episodes"))
+    assert any(i["queue_hold_at"] for i in items)

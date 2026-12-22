@@ -193,6 +193,7 @@ async def get_abs_item(
                         "error_message": ep.error_message if ep.status in ("error", "unavailable") else None,
                         "retry_count": ep.retry_count,
                         "next_retry_at": ep.next_retry_at.isoformat() if ep.next_retry_at else None,
+                        "queue_hold_at": ep.queue_hold_at.isoformat() if ep.queue_hold_at else None,
                         "published_at": ep.published_at.isoformat() if ep.published_at else None,
                         "queued": str(ep.id) in queued_ids,
                     }
@@ -343,6 +344,7 @@ async def get_abs_item(
                 "error_message": our_ep.error_message if our_ep and our_ep.status in ("error", "unavailable") else None,
                 "retry_count": our_ep.retry_count if our_ep else 0,
                 "next_retry_at": our_ep.next_retry_at.isoformat() if our_ep and our_ep.next_retry_at else None,
+                "queue_hold_at": our_ep.queue_hold_at.isoformat() if our_ep and our_ep.queue_hold_at else None,
                 "published_at": published_at,
                 "queued": str(our_ep.id) in queued_ids if our_ep else False,
             }

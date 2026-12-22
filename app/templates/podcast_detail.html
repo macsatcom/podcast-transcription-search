@@ -183,6 +183,7 @@
                   x-text="ep.status">
             </span>
           </template>
+          <span x-show="ep.queue_hold_at" class="badge badge-gray" title="Removed from the queue; not processed automatically until you process it">held</span>
           <button x-show="(ep.status === 'new' && !ep.queued) || ep.status === 'error'"
                   @click="processEpisode(ep)"
                   class="btn btn-primary btn-sm" x-text="ep.processing ? '...' : 'Process'"

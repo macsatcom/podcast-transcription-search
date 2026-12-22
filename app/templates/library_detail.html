@@ -91,6 +91,7 @@
               <span x-show="ep.published_at" x-text="new Date(ep.published_at).toLocaleDateString('da-DK', {day:'numeric', month:'short', year:'numeric'})"></span>
               <span x-show="ep.duration" x-text="' · ' + formatDuration(ep.duration)"></span>
             </div>
+            <span x-show="ep.queue_hold_at" class="badge badge-gray" title="Removed from the queue; not processed automatically until you process it">held</span>
             <div x-show="ep.model_used" style="font-size:0.75rem;color:var(--text-tertiary);margin-top:1px;" x-text="ep.model_used + (ep.processing_seconds ? ' · ' + Math.round(ep.processing_seconds / 60) + 'm' : '') + (ep.cost != null ? ' · $' + parseFloat(ep.cost).toFixed(4) : '')"></div>
             <div x-show="ep.status === 'error'" style="margin-top:3px;" x-data="{expanded: false}">
               <div @click="expanded = !expanded" style="font-size:0.75rem;color:#f3727f;cursor:pointer;display:flex;align-items:flex-start;gap:4px;" title="Click to expand">

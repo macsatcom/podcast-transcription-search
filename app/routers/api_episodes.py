@@ -43,6 +43,7 @@ def _serialize_episode(
         "error_message": e.error_message,
         "retry_count": e.retry_count,
         "next_retry_at": e.next_retry_at.isoformat() if e.next_retry_at else None,
+        "queue_hold_at": e.queue_hold_at.isoformat() if e.queue_hold_at else None,
         "model_used": e.model_used,
         "processing_seconds": e.processing_seconds,
         "cost": e.cost,
@@ -201,6 +202,7 @@ async def episode_detail(db: AsyncSession, episode: Episode) -> dict:
         "error_message": episode.error_message,
         "retry_count": episode.retry_count,
         "next_retry_at": episode.next_retry_at.isoformat() if episode.next_retry_at else None,
+        "queue_hold_at": episode.queue_hold_at.isoformat() if episode.queue_hold_at else None,
         "model_used": episode.model_used,
         "processing_seconds": episode.processing_seconds,
         "cost": episode.cost,
@@ -355,6 +357,7 @@ async def reset_episode(
     episode.error_message = None
     episode.retry_count = 0
     episode.next_retry_at = None
+    episode.queue_hold_at = None
     episode.model_used = None
     episode.processing_seconds = None
     episode.cost = None
