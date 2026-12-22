@@ -192,6 +192,21 @@ async def stop_portal(portal_id: UUID, db: AsyncSession = Depends(get_db)):
     return {"status": "stopped"}
 
 
+ALLOWED_IMAGE_TYPES = {"background", "secondary"}
+ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+
+def _image_magic_ok(ext: str, data: bytes) -> bool:
+    if ext in (".jpg", ".jpeg"):
+        return data[:3] == b"\xff\xd8\xff"
+    if ext == ".png":
+        return data[:4] == b"\x89PNG"
+    if ext == ".webp":
+        return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return False
+
+
 @router.post("/{portal_id}/upload-image")
 async def upload_portal_image(
     portal_id: UUID,
@@ -199,14 +214,22 @@ async def upload_portal_image(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
 ):
+    if image_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(status_code=422, detail="Invalid image_type")
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    if ext not in ALLOWED_IMAGE_EXTENSIONS:
+        raise HTTPException(status_code=422, detail="Unsupported file type")
+    content = await file.read(MAX_IMAGE_BYTES + 1)
+    if len(content) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="Image too large")
+    if not _image_magic_ok(ext, content):
+        raise HTTPException(status_code=422, detail="File content does not match its extension")
     portal = await db.get(Portal, portal_id)
     if not portal:
         return {"error": "not found"}
-    ext = os.path.splitext(file.filename or "image.jpg")[1] or ".jpg"
     filename = f"{portal.slug}-{image_type}{ext}"
     os.makedirs(settings.portal_images_dir, exist_ok=True)
     path = os.path.join(settings.portal_images_dir, filename)
-    content = await file.read()
     with open(path, "wb") as f:
         f.write(content)
     if image_type == "background":

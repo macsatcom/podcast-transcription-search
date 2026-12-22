@@ -1,3 +1,5 @@
+import logging
+
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict
@@ -8,6 +10,8 @@ from app.adapters.abs import ABSSourceAdapter
 from app.database import get_db
 from app.models.setting import Setting
 from app.services import reembed
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -250,5 +254,6 @@ async def test_abs_connection(db: AsyncSession = Depends(get_db)):
         try:
             await adapter.get_libraries()
             return {"ok": True}
-        except Exception as e:
-            return {"ok": False, "error": str(e)}
+        except Exception:
+            logger.exception("ABS connection test failed")
+            return {"ok": False, "error": "Connection failed"}

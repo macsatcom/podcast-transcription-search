@@ -7,15 +7,33 @@ import httpx
 
 from app.adapters.base import BaseSourceAdapter, EpisodeMetadata
 from app.utils.html import strip_html
+from app.utils.net import DownloadTooLargeError, check_request_url
+
+MAX_FEED_BYTES = 20 * 1024 * 1024
+MAX_AUDIO_BYTES = 2 * 1024 * 1024 * 1024
+
+
+def _check_length_header(response: httpx.Response, max_bytes: int) -> None:
+    length = response.headers.get("Content-Length")
+    if length and length.isdigit() and int(length) > max_bytes:
+        raise DownloadTooLargeError(f"Content-Length {length} exceeds {max_bytes} bytes")
 
 
 class RSSSourceAdapter(BaseSourceAdapter):
     async def discover_new(self, url: str) -> list[EpisodeMetadata]:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(url, timeout=30)
-            response.raise_for_status()
+        async with httpx.AsyncClient(
+            timeout=30, follow_redirects=True, event_hooks={"request": [check_request_url]}
+        ) as client:
+            async with client.stream("GET", url) as response:
+                response.raise_for_status()
+                _check_length_header(response, MAX_FEED_BYTES)
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > MAX_FEED_BYTES:
+                        raise DownloadTooLargeError(f"feed exceeds {MAX_FEED_BYTES} bytes")
 
-        feed = feedparser.parse(response.text)
+        feed = feedparser.parse(bytes(body))
         episodes = []
         for entry in feed.entries:
             published = None
@@ -68,11 +86,21 @@ class RSSSourceAdapter(BaseSourceAdapter):
 
         for attempt in range(3):
             try:
-                async with httpx.AsyncClient(timeout=600, follow_redirects=True, headers=headers) as client:
+                async with httpx.AsyncClient(
+                    timeout=600,
+                    follow_redirects=True,
+                    headers=headers,
+                    event_hooks={"request": [check_request_url]},
+                ) as client:
                     async with client.stream("GET", audio_url) as response:
                         response.raise_for_status()
+                        _check_length_header(response, MAX_AUDIO_BYTES)
                         chunks = []
+                        total = 0
                         async for chunk in response.aiter_bytes():
+                            total += len(chunk)
+                            if total > MAX_AUDIO_BYTES:
+                                raise DownloadTooLargeError(f"audio exceeds {MAX_AUDIO_BYTES} bytes")
                             chunks.append(chunk)
                         return io.BytesIO(b"".join(chunks))
             except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError):

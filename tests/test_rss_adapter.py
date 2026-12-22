@@ -1,6 +1,7 @@
 import pytest
 
 from app.adapters import RSSSourceAdapter
+from app.utils import net
 
 SAMPLE_FEED = """<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
@@ -20,7 +21,8 @@ SAMPLE_FEED = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 @pytest.mark.asyncio
-async def test_rss_adapter_discover(httpx_mock):
+async def test_rss_adapter_discover(httpx_mock, monkeypatch):
+    monkeypatch.setattr(net, "_resolve", lambda host: ["93.184.216.34"])
     httpx_mock.add_response(url="https://example.com/feed.xml", text=SAMPLE_FEED)
     adapter = RSSSourceAdapter()
     episodes = await adapter.discover_new("https://example.com/feed.xml")

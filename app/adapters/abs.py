@@ -8,7 +8,9 @@ from urllib.parse import urlparse
 import httpx
 
 from app.adapters.base import BaseSourceAdapter, EpisodeMetadata
+from app.adapters.rss import MAX_AUDIO_BYTES
 from app.config import settings
+from app.utils.net import DownloadTooLargeError
 
 logger = logging.getLogger(__name__)
 
@@ -252,8 +254,15 @@ class ABSSourceAdapter(BaseSourceAdapter):
                 ) as client:
                     async with client.stream("GET", download_url) as response:
                         response.raise_for_status()
+                        length = response.headers.get("Content-Length")
+                        if length and length.isdigit() and int(length) > MAX_AUDIO_BYTES:
+                            raise DownloadTooLargeError(f"Content-Length {length} exceeds {MAX_AUDIO_BYTES} bytes")
                         chunks = []
+                        total = 0
                         async for chunk in response.aiter_bytes():
+                            total += len(chunk)
+                            if total > MAX_AUDIO_BYTES:
+                                raise DownloadTooLargeError(f"audio exceeds {MAX_AUDIO_BYTES} bytes")
                             chunks.append(chunk)
                         return io.BytesIO(b"".join(chunks))
             except (
