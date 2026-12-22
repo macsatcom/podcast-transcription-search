@@ -19,6 +19,7 @@ from app.services.pipeline import (
     process_episode,
     send_final_failure_notices,
 )
+from app.services.settings_service import get_max_concurrent_processing
 
 logger = logging.getLogger(__name__)
 
@@ -55,9 +56,10 @@ class EpisodeQueue:
         # whose seq no longer matches is stale (priority alone can't tell a re-enqueue apart).
         self._queued_priority: dict[str, int] = {}
         self._queued_seq: dict[str, int] = {}
-        # Concurrent paid runs are bounded by the worker count.
-        self._worker_count = settings.max_concurrent_processing
-        self._workers: list[asyncio.Task] = []
+        # Target worker count; concurrent paid runs are bounded by it. None until start() reads the DB.
+        # Workers at an index >= the target exit before taking more work (see resize()).
+        self._worker_count: int | None = None
+        self._workers: dict[int, asyncio.Task] = {}
         self._running = False
         self._currently_processing: dict[str, str] = {}
         self._enqueued_ids: set[str] = set()
@@ -161,11 +163,27 @@ class EpisodeQueue:
 
     async def _worker(self, worker_id: int):
         logger.info("Queue worker %d started", worker_id)
-        while self._running:
+        try:
+            await self._worker_loop(worker_id)
+        finally:
+            if self._workers.get(worker_id) is asyncio.current_task():
+                del self._workers[worker_id]
+        logger.info("Queue worker %d stopped", worker_id)
+
+    def _over_target(self, worker_id: int) -> bool:
+        return self._worker_count is not None and worker_id >= self._worker_count
+
+    async def _worker_loop(self, worker_id: int):
+        while self._running and not self._over_target(worker_id):
             try:
-                _, seq, episode_id = await asyncio.wait_for(self._queue.get(), timeout=1.0)
+                entry = await asyncio.wait_for(self._queue.get(), timeout=1.0)
             except TimeoutError:
                 continue
+            if self._over_target(worker_id):
+                # Shrunk while waiting: hand the entry (same seq, still live) back to the remaining workers.
+                self._queue.put_nowait(entry)
+                return
+            _, seq, episode_id = entry
 
             if episode_id not in self._enqueued_ids or self._queued_seq.get(episode_id) != seq:
                 # Superseded by a higher-priority entry for the same id, or already taken/cleared.
@@ -220,8 +238,6 @@ class EpisodeQueue:
             finally:
                 self._currently_processing.pop(episode_id, None)
 
-        logger.info("Queue worker %d stopped", worker_id)
-
     @staticmethod
     async def _requeued_automatically(session, episode: Episode) -> bool:
         """Whether the regular ticks (enqueue_new_auto / enqueue_retryable_errors) will pick this up again."""
@@ -251,16 +267,33 @@ class EpisodeQueue:
             logger.info("Marked %d interrupted episodes as error (retry budget applies)", len(interrupted))
         await self._requeue()
 
-        self._workers = [asyncio.create_task(self._worker(i)) for i in range(self._worker_count)]
+        if self._worker_count is None:
+            async with async_session() as session:
+                self._worker_count = await get_max_concurrent_processing(session)
+        self._spawn_workers()
         logger.info("EpisodeQueue started with %d workers", self._worker_count)
+
+    def _spawn_workers(self):
+        for i in range(self._worker_count):
+            # A worker still finishing its run after a shrink keeps its slot and simply carries on.
+            if i not in self._workers or self._workers[i].done():
+                self._workers[i] = asyncio.create_task(self._worker(i))
+
+    def resize(self, n: int):
+        """Change the worker count live. Shrinking never cancels running episodes."""
+        self._worker_count = n
+        if self._running:
+            self._spawn_workers()
+        logger.info("EpisodeQueue resized to %d workers", n)
 
     async def stop(self):
         self._running = False
-        for w in self._workers:
+        workers = list(self._workers.values())
+        for w in workers:
             w.cancel()
-        if self._workers:
-            await asyncio.gather(*self._workers, return_exceptions=True)
-        self._workers = []
+        if workers:
+            await asyncio.gather(*workers, return_exceptions=True)
+        self._workers = {}
         logger.info("EpisodeQueue stopped")
 
     async def stale_check(self):
@@ -319,7 +352,7 @@ class EpisodeQueue:
         return {
             "running_count": len(self._currently_processing),
             "queue_size": len(self._enqueued_ids),
-            "workers": self._worker_count,
+            "workers": self._worker_count if self._worker_count is not None else settings.max_concurrent_processing,
             "currently_processing": [
                 {"episode_id": eid, "title": title} for eid, title in self._currently_processing.items()
             ],

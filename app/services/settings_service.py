@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings as env_settings
 from app.models.setting import Setting
+from app.services import setting_keys
 from app.services.setting_keys import DEFAULT_EMBEDDING_MODEL, EMBEDDING_MODEL
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,14 @@ class SettingsService:
         else:
             self.session.add(Setting(key=key, value=value))
         await self.session.flush()
+
+
+async def get_max_concurrent_processing(session: AsyncSession) -> int:
+    """Effective worker count: the DB setting, else the env default, clamped to the allowed range."""
+    value = await SettingsService(session).get_int(
+        setting_keys.MAX_CONCURRENT_PROCESSING, env_settings.max_concurrent_processing
+    )
+    return max(setting_keys.MIN_CONCURRENT_PROCESSING, min(setting_keys.MAX_CONCURRENT_PROCESSING_LIMIT, value))
 
 
 async def get_embedding_model(session: AsyncSession) -> str:

@@ -7,7 +7,7 @@
       <div class="flex items-center gap-4 mt-2">
         <div class="flex items-center gap-2 text-sm text-secondary">
           <div class="status-dot green"></div>
-          <span x-text="qm.workers"></span> workers
+          <span x-text="qm.workers + (qm.workers === 1 ? ' slot' : ' slots')"></span>
         </div>
         <div x-show="qm.queue_size > 0" class="flex items-center gap-2 text-sm text-secondary">
           <span x-text="qm.queue_size + ' in queue'"></span>

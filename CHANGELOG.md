@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **Processing concurrency setting** — choose in the admin how many episodes
+  are processed at the same time (1–8); changes apply live, without a restart.
 - **Sync now and sync health** — one sync service for RSS and Audiobookshelf,
   with Sync now buttons, sync status, error backoff and a health panel.
 - **Reliable processing queue** — the queue recovers after a restart, never

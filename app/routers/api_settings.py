@@ -12,7 +12,8 @@ from app.database import get_db
 from app.models.setting import Setting
 from app.services import costs, cutover, notify, reembed, setting_keys
 from app.services.embedder import get_embedding_config
-from app.services.settings_service import SettingsService
+from app.services.queue_manager import episode_queue
+from app.services.settings_service import SettingsService, get_max_concurrent_processing
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ VALID_KEYS = {
     setting_keys.RERANK_PORTAL,
     setting_keys.EMBEDDING_DIMENSIONS,
     setting_keys.EMBEDDING_QUERY_PREFIX,
+    setting_keys.MAX_CONCURRENT_PROCESSING,
 }
 
 SECRET_KEYS = {k for k in VALID_KEYS if k.endswith(("_api_key", "_token", "_secret", "_password"))} | {
@@ -93,7 +95,12 @@ async def update_settings(
             status_code=422,
             detail=f"embedding_dimensions must be one of {list(setting_keys.SUPPORTED_EMBEDDING_DIMENSIONS)}",
         )
+    concurrency = body.get(setting_keys.MAX_CONCURRENT_PROCESSING, "").strip()
+    lo, hi = setting_keys.MIN_CONCURRENT_PROCESSING, setting_keys.MAX_CONCURRENT_PROCESSING_LIMIT
+    if concurrency and not (concurrency.isdigit() and lo <= int(concurrency) <= hi):
+        raise HTTPException(status_code=422, detail=f"max_concurrent_processing must be an integer from {lo} to {hi}")
     before = await get_embedding_config(db)
+    workers_before = await get_max_concurrent_processing(db)
     for key, value in body.items():
         if key in VALID_KEYS:
             existing = await db.get(Setting, key)
@@ -119,6 +126,9 @@ async def update_settings(
         # Search keeps reading the old vectors (dual-read) until the re-embed finishes.
         await cutover.set_previous(db, before.model, before.dimensions)
     await db.commit()
+    workers_after = await get_max_concurrent_processing(db)
+    if workers_after != workers_before:
+        episode_queue.resize(workers_after)
 
     response: dict = {"status": "saved"}
     # Re-embeds (paid) only start here, on an explicit change, never at startup.

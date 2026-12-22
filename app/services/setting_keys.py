@@ -34,6 +34,11 @@ NOTIFY_ON_READY = "notify_on_ready"
 # USD per UTC calendar month; empty or 0 means no cap.
 MONTHLY_BUDGET_USD = "monthly_budget_usd"
 
+# Episodes processed at the same time; empty means the MAX_CONCURRENT_PROCESSING env default.
+MAX_CONCURRENT_PROCESSING = "max_concurrent_processing"
+MIN_CONCURRENT_PROCESSING = 1
+MAX_CONCURRENT_PROCESSING_LIMIT = 8
+
 # Empty means reranking is disabled.
 RERANK_MODEL = "rerank_model"
 # "true" opts the public portal search into (paid) reranking.

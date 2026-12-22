@@ -163,6 +163,7 @@
         </div>
         <button @click="saveBudget()" class="btn btn-sm">Save</button>
       </div>
+      <p class="text-xs text-tertiary mt-2">Episodes already running finish, so the cap can be exceeded by up to one episode per processing slot ("Episodes processed at the same time").</p>
       <p class="text-xs text-tertiary" x-show="message" x-text="message"></p>
     </div>
 
@@ -226,6 +227,22 @@
                   </template>
                 </optgroup>
               </select>
+            </div>
+
+            <div>
+              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Episodes processed at the same time</label>
+              <select x-model="maxConcurrent" class="select w-full" style="border-radius:6px;">
+                <option value="">Default (server setting)</option>
+                <template x-for="n in [1, 2, 3, 4, 5, 6, 7, 8]" :key="n">
+                  <option :value="String(n)" x-text="n"></option>
+                </template>
+              </select>
+              <p class="text-xs text-secondary" style="margin-top:4px;">
+                Cloud transcription: more runs in parallel, cost per episode is unchanged. Each run uses CPU (ffmpeg), temporary disk (up to ~4 GB for long audiobooks) and memory. The monthly budget cap can be exceeded by up to one episode per slot.
+              </p>
+              <p class="text-xs" style="margin-top:4px;color:var(--danger);" x-show="['local-whisper', 'self-hosted-whisper'].includes(transcriptionModel) && Number(maxConcurrent) > 1">
+                Local Whisper usually gets slower per episode with more than 1 at a time.
+              </p>
             </div>
 
             <div>
@@ -662,6 +679,7 @@ function adminView() {
     saveStatus: '', modelSaveStatus: '', saving: false,
     models: { transcription: [], chat: [], embedding: [] }, modelsLoaded: false, modelsLoading: false, loadError: '',
     semanticThreshold: 0.65,
+    maxConcurrent: '',
     auth: { enabled: false, username: '', password: '', hasPassword: false, saving: false, status: '', ok: false },
     _initialEmbeddingModel: '',
     _initialThreshold: 0.40,
@@ -699,6 +717,7 @@ function adminView() {
       this.embeddingDimensions = data.embedding_dimensions || '';
       this.embeddingQueryPrefix = data.embedding_query_prefix || '';
       this.rerankPortal = data.rerank_portal === 'true';
+      this.maxConcurrent = data.max_concurrent_processing || '';
       this._initialEmbeddingModel = this.embeddingModel;
       this._initialEmbeddingDimensions = this.embeddingDimensions;
 
@@ -881,6 +900,7 @@ function adminView() {
       body.embedding_dimensions = this.embeddingDimensions;
       body.embedding_query_prefix = this.embeddingQueryPrefix;
       body.rerank_portal = this.rerankPortal ? 'true' : 'false';
+      body.max_concurrent_processing = this.maxConcurrent;
       const r = await fetch('/api/settings', {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
