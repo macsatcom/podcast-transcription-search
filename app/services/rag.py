@@ -26,6 +26,7 @@ import numpy as np
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services import cutover
 from app.services.embedder import get_embedding_config
 from app.services.openrouter import OpenRouterClient, get_api_key
 from app.services.searcher import SUPPORTED_DIMS, _vector_literal, enable_iterative_hnsw_scan
@@ -190,9 +191,15 @@ def _mmr_select(
     if not candidates:
         return []
 
+    # During a cutover candidates carry their own model's query vector ("query_vec"):
+    # relevance is measured in that space, and redundancy only between same-space chunks.
     q = _normalize(query_vec)
-    docs = np.stack([_normalize(c["embedding"]) for c in candidates])
-    rel = docs @ q  # cosine similarity to query
+    docs = [_normalize(c["embedding"]) for c in candidates]
+    spaces = [c.get("space") for c in candidates]
+    rel = [
+        float(d @ (_normalize(c["query_vec"]) if "query_vec" in c else q))
+        for d, c in zip(docs, candidates, strict=True)
+    ]
 
     selected: list[int] = []
     selected_set: set[int] = set()
@@ -207,11 +214,8 @@ def _mmr_select(
             ep_id = candidates[i]["episode_id"]
             if episode_counts.get(ep_id, 0) >= per_episode_cap:
                 continue
-            if not selected:
-                redundancy = 0.0
-            else:
-                sims = docs[selected] @ docs[i]
-                redundancy = float(np.max(sims))
+            same_space = [j for j in selected if spaces[j] == spaces[i]]
+            redundancy = max((float(docs[j] @ docs[i]) for j in same_space), default=0.0)
             score = lambda_ * float(rel[i]) - (1 - lambda_) * redundancy
             if score > best_score:
                 best_score = score
@@ -270,21 +274,32 @@ async def ask_question(
         query_embedding: list[float] = []
         candidates: list[dict] = []
     else:
+        configs = [config]
+        previous = await cutover.dual_read_config(session, config)
+        if previous is not None and previous.dimensions in SUPPORTED_DIMS:
+            configs.append(previous)
         api_key = await get_api_key(session)
         # Query-time embeddings aren't tied to an episode, so no cost_events row.
         async with OpenRouterClient(api_key=api_key) as client:
-            query_embedding = await client.embed(
-                model, config.query_prefix + question, dimensions=config.request_dimensions
-            )
+            embeddings = [
+                await client.embed(c.model, c.query_prefix + question, dimensions=c.request_dimensions) for c in configs
+            ]
+        query_embedding = embeddings[0]
 
-        candidates = await _retrieve_candidates(
-            session,
-            query_embedding,
-            model,
-            config.dimensions,
-            threshold,
-            podcast_ids,
-        )
+        lists = [
+            await _retrieve_candidates(session, emb, c.model, c.dimensions, threshold, podcast_ids)
+            for c, emb in zip(configs, embeddings, strict=True)
+        ]
+        if len(lists) == 1:
+            candidates = lists[0]
+        else:
+            # Distances across models aren't comparable: interleave by rank, MMR scores per space.
+            for c, emb, items in zip(configs, embeddings, lists, strict=True):
+                for item in items:
+                    item["space"] = (c.model, c.dimensions)
+                    item["query_vec"] = np.asarray(emb, dtype=np.float32)
+                    item["chunk_key"] = f"{item['episode_id']}:{item['chunk_index']}"
+            candidates = cutover.merge_by_rank(lists, "chunk_key")
 
     if len(candidates) < MIN_CHUNKS_FOR_ANSWER:
         if not candidates:

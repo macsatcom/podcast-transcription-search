@@ -63,6 +63,20 @@ class OpenRouterClient:
         response.raise_for_status()
         return response.json()
 
+    async def prompt_price(self, model: str) -> float | None:
+        """USD per input token from OpenRouter's model listings, or None when not listed."""
+        for path in ("embeddings/models", "models"):
+            response = await self._http.get(
+                f"{self.base_url}/{path}", headers={"Authorization": f"Bearer {self.api_key}"}
+            )
+            if response.status_code != 200:
+                continue
+            for item in response.json().get("data") or []:
+                if item.get("id") == model:
+                    price = (item.get("pricing") or {}).get("prompt")
+                    return float(price) if price not in (None, "") else None
+        return None
+
     def _is_whisper_model(self, model: str) -> bool:
         ml = model.lower()
         return not any(kw in ml for kw in ["gpt-audio", "audio-preview", "voxtral-small", "gemini"])

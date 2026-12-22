@@ -38,6 +38,7 @@ from app.database import async_session
 from app.models.episode import Episode
 from app.models.topic import EpisodeTopic, TopicCluster
 from app.models.transcript import Transcript, TranscriptChunk
+from app.services import cutover
 from app.services.embedder import get_embedding_config
 from app.services.openrouter import OpenRouterClient, get_api_key
 
@@ -101,6 +102,9 @@ async def run_clustering():
 
 async def _run_clustering_locked():
     async with async_session() as session:
+        if await cutover.get_previous(session) is not None:
+            logger.info("Clustering: skipped until the embedding cutover finishes")
+            return
         config = await get_embedding_config(session)
         target_model, target_dim = config.model, config.dimensions
 

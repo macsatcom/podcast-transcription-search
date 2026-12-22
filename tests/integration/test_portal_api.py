@@ -32,6 +32,11 @@ ADMIN_ROUTES = [
     ("delete", f"/api/insights/topics/{UUID}"),
     ("get", "/api/settings"),
     ("get", "/api/costs"),
+    ("get", "/api/settings/reembed/status"),
+    ("get", "/api/settings/reembed/estimate"),
+    ("post", "/api/settings/reembed/start"),
+    ("post", "/api/settings/reembed/finish"),
+    ("post", "/api/settings/reembed/cancel"),
 ]
 
 

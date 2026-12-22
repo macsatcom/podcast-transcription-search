@@ -4,6 +4,8 @@ Semantic search:
 - Filters by `embedding_model` and `embedding_dim` so query/doc vectors are
   always in the same space (no cross-model drift or dimension mismatch while
   a re-embed is half done).
+- During a model cutover (see app.services.cutover) it also queries the
+  previous (model, dim) and merges both episode lists by rank.
 - Filters by configurable cosine-distance threshold (default 0.40) so
   irrelevant chunks below the relevance bar never appear.
 - Aggregates chunk hits at the episode level: each result represents one
@@ -21,6 +23,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services import cutover
 from app.services.embedder import get_embedding_config
 from app.services.openrouter import OpenRouterClient, get_api_key
 from app.services.setting_keys import (
@@ -243,16 +246,78 @@ async def search_semantic(
     if dim not in SUPPORTED_DIMS:
         logger.warning("Semantic search skipped: unsupported embedding dimension %d", dim)
         return empty
+    configs = [config]
+    previous = await cutover.dual_read_config(session, config)
+    if previous is not None and previous.dimensions in SUPPORTED_DIMS:
+        configs.append(previous)
     api_key = await get_api_key(session)
 
     # Query-time embeddings aren't tied to an episode, so no cost_events row.
     async with OpenRouterClient(api_key=api_key) as client:
-        query_embedding = await client.embed(model, config.query_prefix + query, dimensions=config.request_dimensions)
+        embeddings = [
+            await client.embed(c.model, c.query_prefix + query, dimensions=c.request_dimensions) for c in configs
+        ]
 
-    if len(query_embedding) != dim:
-        logger.warning("Semantic search skipped: query embedding has %d dims, expected %d", len(query_embedding), dim)
-        return empty
+    ranked: list[list[dict]] = []
+    candidate_count = 0
+    for c, query_embedding in zip(configs, embeddings, strict=True):
+        if len(query_embedding) != c.dimensions:
+            logger.warning(
+                "Semantic search skipped %s: query embedding has %d dims, expected %d",
+                c.model,
+                len(query_embedding),
+                c.dimensions,
+            )
+            continue
+        episodes, rows = await _semantic_episodes(
+            session, query_embedding, c.model, c.dimensions, threshold, podcast_ids, episode_ids, media_type, ready_only
+        )
+        ranked.append(episodes)
+        candidate_count += rows
 
+    # During a cutover each list is ranked by its own model's distance; merge by rank only.
+    aggregated = ranked[0] if len(ranked) == 1 else cutover.merge_by_rank(ranked, "episode_id")
+    aggregated = aggregated[:limit]
+
+    results: list[dict] = []
+    for agg in aggregated:
+        best = agg["chunks"][0]
+        results.append(
+            {
+                "episode_id": agg["episode_id"],
+                "episode_title": agg["episode_title"],
+                "published_at": agg["published_at"],
+                "podcast_title": agg["podcast_title"],
+                "cover_url": agg["cover_url"],
+                "media_type": agg["media_type"],
+                "snippet": best["text"],
+                "score": best["score"],
+                "chunk_index": best["chunk_index"],
+                "chunks": agg["chunks"],
+                "type": "semantic",
+            }
+        )
+
+    return {
+        "results": results,
+        "threshold": threshold,
+        "model": model,
+        "candidate_count": candidate_count,
+    }
+
+
+async def _semantic_episodes(
+    session: AsyncSession,
+    query_embedding: list[float],
+    model: str,
+    dim: int,
+    threshold: float,
+    podcast_ids: list[str] | None,
+    episode_ids: list[str] | None,
+    media_type: str | None,
+    ready_only: bool,
+) -> tuple[list[dict], int]:
+    """Episodes ranked by best chunk distance among chunks of exactly (model, dim), plus the row count."""
     qvec = _vector_literal(query_embedding)
 
     # `dim` is a validated SUPPORTED_DIMS member, never user input. It is inlined
@@ -336,31 +401,4 @@ async def search_semantic(
         if chunk_payload["distance"] - agg["best_distance"] >= SUPPORTING_CHUNK_DIVERSITY:
             agg["chunks"].append(chunk_payload)
 
-    aggregated = sorted(by_episode.values(), key=lambda e: e["best_distance"])
-    aggregated = aggregated[:limit]
-
-    results: list[dict] = []
-    for agg in aggregated:
-        best = agg["chunks"][0]
-        results.append(
-            {
-                "episode_id": agg["episode_id"],
-                "episode_title": agg["episode_title"],
-                "published_at": agg["published_at"],
-                "podcast_title": agg["podcast_title"],
-                "cover_url": agg["cover_url"],
-                "media_type": agg["media_type"],
-                "snippet": best["text"],
-                "score": best["score"],
-                "chunk_index": best["chunk_index"],
-                "chunks": agg["chunks"],
-                "type": "semantic",
-            }
-        )
-
-    return {
-        "results": results,
-        "threshold": threshold,
-        "model": model,
-        "candidate_count": len(rows),
-    }
+    return sorted(by_episode.values(), key=lambda e: e["best_distance"]), len(rows)

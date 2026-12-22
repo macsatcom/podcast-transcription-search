@@ -271,19 +271,40 @@
               </p>
             </div>
 
-            <template x-if="reembed.status === 'running'">
-              <div class="card" style="background:var(--bg-tertiary);padding:12px;border-radius:8px;">
-                <div class="text-sm font-medium" style="margin-bottom:6px;">Re-embedding in progress</div>
-                <div class="text-xs text-secondary" x-text="'Target: ' + reembed.target_model"></div>
-                <div class="text-xs text-secondary" x-text="'Progress: ' + reembed.progress"></div>
-                <button @click="cancelReembed()" class="btn btn-secondary" style="margin-top:8px;">Cancel</button>
+            <div class="card" style="background:var(--bg-tertiary);padding:12px;border-radius:8px;">
+              <div class="text-sm font-medium" style="margin-bottom:6px;">Embedding cutover</div>
+              <div class="text-xs text-secondary" x-text="'Status: ' + reembedStatusLabel()"></div>
+              <template x-if="reembed.previous_model">
+                <div class="text-xs text-secondary" x-text="'Migrating from ' + reembed.previous_model + ' (' + reembed.previous_dimensions + ') — search reads both until done'"></div>
+              </template>
+              <template x-if="reembed.target_model">
+                <div class="text-xs text-secondary" x-text="'Target: ' + reembed.target_model + ' · progress ' + reembed.progress"></div>
+              </template>
+              <template x-if="reembed.eta_seconds !== null && reembed.eta_seconds !== undefined">
+                <div class="text-xs text-secondary" x-text="'ETA: ' + formatEta(reembed.eta_seconds)"></div>
+              </template>
+              <template x-if="reembed.cost_so_far !== null && reembed.cost_so_far !== undefined">
+                <div class="text-xs text-secondary" x-text="'Cost so far: $' + reembed.cost_so_far.toFixed(4)"></div>
+              </template>
+              <template x-if="reembed.status === 'paused'">
+                <div class="text-xs" style="color:var(--danger);">Paused: monthly budget reached. Resumes automatically when the budget allows, or resume now.</div>
+              </template>
+              <template x-if="reembed.status === 'error'">
+                <div class="text-xs" style="color:var(--danger);">Re-embed run failed. Check server logs, then resume.</div>
+              </template>
+              <div class="flex items-center gap-3" style="margin-top:8px;">
+                <template x-if="reembed.status === 'running'">
+                  <button @click="cancelReembed()" class="btn btn-secondary">Cancel</button>
+                </template>
+                <template x-if="reembed.status !== 'running'">
+                  <button @click="startReembed()" class="btn btn-secondary" x-text="reembed.status === 'idle' ? 'Re-embed now' : 'Resume'"></button>
+                </template>
+                <template x-if="reembed.status === 'idle' && !reembed.previous_model">
+                  <button @click="finishCutover()" class="btn btn-secondary">Finish cutover</button>
+                </template>
               </div>
-            </template>
-            <template x-if="reembed.status === 'error'">
-              <div class="text-sm" style="color:var(--danger);">
-                Re-embed run failed. Check server logs and re-save the model to retry.
-              </div>
-            </template>
+              <div class="text-xs text-secondary" style="margin-top:4px;" x-text="cutoverMessage"></div>
+            </div>
 
             <div>
               <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Self-hosted Whisper URL</label>
@@ -452,11 +473,16 @@
       <div class="card" style="background:var(--bg-primary);max-width:480px;padding:24px;border-radius:12px;">
         <h3 class="text-lg font-semibold" style="margin-bottom:8px;">Re-embed all transcripts?</h3>
         <p class="text-sm text-secondary" style="margin-bottom:12px;">
-          Switching to <span class="font-medium" x-text="confirm.target"></span> will re-embed
+          Re-embedding under <span class="font-medium" x-text="confirm.target"></span> covers
           <span class="font-medium" x-text="confirm.chunks"></span> chunks across
-          <span class="font-medium" x-text="confirm.episodes"></span> episodes in the background.
-          Search may return reduced results until the run completes.
+          <span class="font-medium" x-text="confirm.episodes"></span> episodes
+          (<span x-text="confirm.tokens"></span> tokens, est. cost
+          <span class="font-medium" x-text="confirm.cost === null ? 'unknown' : '$' + confirm.cost.toFixed(4)"></span>).
+          Runs in the background, most recent episodes first; search keeps finding old episodes meanwhile.
         </p>
+        <template x-if="confirm.exceedsBudget">
+          <p class="text-sm" style="color:var(--danger);margin-bottom:12px;" x-text="'Exceeds the remaining monthly budget ($' + confirm.budgetRemaining.toFixed(2) + '): the run will pause at the cap.'"></p>
+        </template>
         <div class="flex items-center gap-3" style="justify-content:flex-end;">
           <button @click="cancelConfirm()" class="btn btn-secondary">Cancel</button>
           <button @click="confirmReembed()" class="btn btn-primary">Re-embed</button>
@@ -585,8 +611,10 @@ function adminView() {
     auth: { enabled: false, username: '', password: '', hasPassword: false, saving: false, status: '', ok: false },
     _initialEmbeddingModel: '',
     _initialThreshold: 0.40,
-    reembed: { status: 'idle', progress: '0/0', target_model: '' },
-    confirm: { open: false, target: '', chunks: 0, episodes: 0 },
+    reembed: { status: 'idle', progress: '0/0', target_model: '', eta_seconds: null, cost_so_far: null, previous_model: null, previous_dimensions: null },
+    confirm: { open: false, action: 'save', target: '', chunks: 0, episodes: 0, tokens: 0, cost: null, budgetRemaining: null, exceedsBudget: false },
+    cutoverMessage: '',
+    _initialEmbeddingDimensions: '',
     _statusTimer: null,
     qualityStats: [], qualityLoading: false,
 
@@ -618,6 +646,7 @@ function adminView() {
       this.embeddingQueryPrefix = data.embedding_query_prefix || '';
       this.rerankPortal = data.rerank_portal === 'true';
       this._initialEmbeddingModel = this.embeddingModel;
+      this._initialEmbeddingDimensions = this.embeddingDimensions;
 
       const threshold = parseFloat(data.semantic_distance_threshold);
       if (!isNaN(threshold)) this.semanticThreshold = threshold;
@@ -725,28 +754,65 @@ function adminView() {
 
     async saveModels() {
       const embeddingChanged =
-        this.embeddingModel && this.embeddingModel !== this._initialEmbeddingModel;
+        (this.embeddingModel && this.embeddingModel !== this._initialEmbeddingModel) ||
+        this.embeddingDimensions !== this._initialEmbeddingDimensions;
 
       if (embeddingChanged) {
-        try {
-          const r = await fetch(
-            '/api/settings/reembed/estimate?target_model=' +
-              encodeURIComponent(this.embeddingModel)
-          );
-          const est = await r.json();
-          this.confirm = {
-            open: true,
-            target: this.embeddingModel,
-            chunks: est.chunks || 0,
-            episodes: est.episodes || 0,
-          };
-        } catch (e) {
-          this.modelSaveStatus = 'Could not estimate re-embed scope.';
-        }
+        await this.openEstimate('save', this.embeddingModel, this.embeddingDimensions);
         return;
       }
 
       await this._writeModels();
+    },
+
+    async openEstimate(action, model, dimensions) {
+      const params = new URLSearchParams();
+      if (model) params.set('target_model', model);
+      if (dimensions) params.set('dimensions', dimensions);
+      try {
+        const r = await fetch('/api/settings/reembed/estimate?' + params.toString());
+        if (!r.ok) throw new Error('estimate failed');
+        const est = await r.json();
+        this.confirm = {
+          open: true,
+          action,
+          target: est.target_model + ' (' + est.target_dimensions + ')',
+          chunks: est.chunks || 0,
+          episodes: est.episodes || 0,
+          tokens: est.estimated_tokens || 0,
+          cost: est.estimated_cost,
+          budgetRemaining: est.budget_remaining,
+          exceedsBudget: !!est.exceeds_budget,
+        };
+      } catch (e) {
+        this.modelSaveStatus = 'Could not estimate re-embed scope.';
+        this.cutoverMessage = 'Could not estimate re-embed scope.';
+      }
+    },
+
+    async startReembed() {
+      await this.openEstimate('start', '', '');
+    },
+
+    async finishCutover() {
+      this.cutoverMessage = 'Finishing…';
+      try {
+        const r = await fetch('/api/settings/reembed/finish', { method: 'POST' });
+        const data = await r.json();
+        this.cutoverMessage = r.ok
+          ? (data.legacy_3072_index ? 'Done. The 3072 index is kept (still in use).' : 'Done. Legacy 3072 index dropped.')
+          : (data.detail || 'Finish failed');
+      } catch (e) { this.cutoverMessage = 'Finish failed'; }
+    },
+
+    reembedStatusLabel() {
+      return { idle: 'idle', running: 'running', paused: 'paused (budget)', error: 'error' }[this.reembed.status] || this.reembed.status;
+    },
+
+    formatEta(seconds) {
+      if (seconds < 60) return seconds + ' s';
+      if (seconds < 3600) return Math.round(seconds / 60) + ' min';
+      return (seconds / 3600).toFixed(1) + ' h';
     },
 
     async _writeModels() {
@@ -769,6 +835,7 @@ function adminView() {
         this.modelSaveStatus = 'Saved!';
         setTimeout(() => this.modelSaveStatus = '', 2000);
         this._initialEmbeddingModel = this.embeddingModel;
+        this._initialEmbeddingDimensions = this.embeddingDimensions;
         this._initialThreshold = this.semanticThreshold;
         await this.refreshReembedStatus();
       } else {
@@ -778,12 +845,26 @@ function adminView() {
 
     async confirmReembed() {
       this.confirm.open = false;
+      if (this.confirm.action === 'start') {
+        try {
+          const r = await fetch('/api/settings/reembed/start', { method: 'POST' });
+          const data = await r.json();
+          this.cutoverMessage = r.ok
+            ? (data.started ? 'Re-embed started.' : 'A re-embed is already running.')
+            : (data.detail || 'Could not start');
+        } catch (e) { this.cutoverMessage = 'Could not start'; }
+        await this.refreshReembedStatus();
+        return;
+      }
       await this._writeModels();
     },
 
     cancelConfirm() {
       this.confirm.open = false;
-      this.embeddingModel = this._initialEmbeddingModel;
+      if (this.confirm.action === 'save') {
+        this.embeddingModel = this._initialEmbeddingModel;
+        this.embeddingDimensions = this._initialEmbeddingDimensions;
+      }
     },
 
     async cancelReembed() {

@@ -114,6 +114,7 @@
     <div class="flex items-center justify-between mb-6">
       <span></span>
       <button @click="refreshClusters()" class="btn btn-ghost btn-sm" x-text="clustering ? 'Clustering...' : 'Refresh Topics'"></button>
+      <span class="text-xs text-secondary" x-show="clusterMessage" x-text="clusterMessage"></span>
     </div>
 
     <div class="flex flex-col gap-8">
@@ -301,7 +302,7 @@ function exploreView() {
     searchMeta: { threshold: null, model: null, candidate_count: 0 },
 
     // ── Insights state ──
-    topics: [], topicFilter: '', showCreateTopic: false, newTopicLabel: '', topicsLoading: false, clustering: false,
+    topics: [], topicFilter: '', showCreateTopic: false, newTopicLabel: '', topicsLoading: false, clustering: false, clusterMessage: '',
     ragQuestion: '', ragAnswer: '', ragSources: [], ragLoading: false, ragLowConfidence: false,
     comparisonTopics: [], comparisonPodcasts: [], comparisonPodcastIds: [], comparisonLoading: false,
     episodeModal: false, episodeModalList: [], episodeModalTopic: null,
@@ -431,8 +432,10 @@ function exploreView() {
     },
 
     async refreshClusters() {
-      this.clustering = true;
-      await fetch('/api/insights/clusters/refresh', { method: 'POST' });
+      this.clustering = true; this.clusterMessage = '';
+      const r = await fetch('/api/insights/clusters/refresh', { method: 'POST' });
+      const data = r.ok ? await r.json() : {};
+      if (data.status === 'skipped') { this.clusterMessage = data.message; this.clustering = false; return; }
       setTimeout(async () => { await this.loadTopics(); this.clustering = false; }, 5000);
     },
 

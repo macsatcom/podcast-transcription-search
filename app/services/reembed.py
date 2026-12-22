@@ -18,6 +18,13 @@ in two Settings rows that the UI can poll:
 
 - `reembed_status`: "idle" | "running" | "paused" | "error"
 - `reembed_progress`: f"{done}/{total}" (or "0/0" when idle)
+- `reembed_started_at`: when the cutover began (kept across budget pauses), for cost so far
+- `reembed_run_started_at`: when the current run began, for the ETA
+
+Most recently published episodes go first. A run paused by the budget resumes
+from the sync_due tick once the cap lifts or the month rolls over (the admin
+already confirmed it); startup never starts one. When nothing is pending for
+the current config, the cutover's previous config is cleared.
 
 After a large re-embed, run `VACUUM ANALYZE transcript_chunks`: the HNSW
 indexes keep tombstones for every replaced vector until vacuumed.
@@ -28,6 +35,7 @@ restart mid-run resumes naturally.
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 from itertools import groupby
 
 from sqlalchemy import func, or_, select
@@ -38,11 +46,12 @@ from app.models.episode import Episode
 from app.models.podcast import Podcast
 from app.models.setting import Setting
 from app.models.transcript import Transcript, TranscriptChunk
-from app.services import costs
+from app.services import costs, cutover
 from app.services.embedder import (
     EMBED_BATCH_SIZE,
     EMBEDDING_RECIPE,
     build_context_header,
+    default_dimensions,
     get_embedding_config,
 )
 from app.services.openrouter import OpenRouterClient, get_api_key
@@ -53,6 +62,10 @@ BATCH_SIZE = 100
 STATUS_KEY = "reembed_status"
 PROGRESS_KEY = "reembed_progress"
 TARGET_KEY = "reembed_target_model"
+STARTED_AT_KEY = "reembed_started_at"
+RUN_STARTED_AT_KEY = "reembed_run_started_at"
+# Rough tokens per character for the estimate.
+CHARS_PER_TOKEN = 4
 
 _lock = asyncio.Lock()
 _current_task: asyncio.Task | None = None
@@ -83,37 +96,122 @@ def _pending(target_model: str, target_dim: int | None):
     return or_(*conditions)
 
 
+def _pending_select(*columns, target_model: str, target_dim: int | None):
+    """The worker's fetch joins, so counts and estimates match what it will actually process."""
+    return (
+        select(*columns)
+        .join(Transcript, Transcript.id == TranscriptChunk.transcript_id)
+        .join(Episode, Episode.id == Transcript.episode_id)
+        .join(Podcast, Podcast.id == Episode.podcast_id)
+        .where(_pending(target_model, target_dim))
+    )
+
+
 async def _count_pending(session, target_model: str, target_dim: int | None) -> int:
-    result = await session.execute(select(func.count(TranscriptChunk.id)).where(_pending(target_model, target_dim)))
+    result = await session.execute(
+        _pending_select(func.count(TranscriptChunk.id), target_model=target_model, target_dim=target_dim)
+    )
     return int(result.scalar() or 0)
 
 
+async def count_pending_current(session) -> int:
+    config = await get_embedding_config(session)
+    return await _count_pending(session, config.model, config.dimensions)
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except ValueError:
+        return None
+
+
 async def get_status() -> dict:
-    """Snapshot of the current re-embed run for the UI."""
+    """Snapshot of the current re-embed run and cutover for the UI."""
+    keys = [STATUS_KEY, PROGRESS_KEY, TARGET_KEY, STARTED_AT_KEY, RUN_STARTED_AT_KEY]
     async with async_session() as session:
-        rows = await session.execute(select(Setting).where(Setting.key.in_([STATUS_KEY, PROGRESS_KEY, TARGET_KEY])))
+        rows = await session.execute(select(Setting).where(Setting.key.in_(keys)))
         kv = {row.Setting.key: row.Setting.value for row in rows.all()}
+        previous = await cutover.get_previous(session)
+        started_at = _parse_time(kv.get(STARTED_AT_KEY))
+        cost_so_far = None
+        if started_at:
+            spent = await session.execute(
+                select(func.coalesce(func.sum(CostEvent.amount), 0.0)).where(
+                    CostEvent.stage == "reembed", CostEvent.created_at >= started_at
+                )
+            )
+            cost_so_far = round(float(spent.scalar_one()), 6)
+
+    status = kv.get(STATUS_KEY, "idle")
+    progress = kv.get(PROGRESS_KEY, "0/0")
+    eta_seconds = None
+    run_started = _parse_time(kv.get(RUN_STARTED_AT_KEY))
+    done, _, total = progress.partition("/")
+    if status == "running" and run_started and done.isdigit() and total.isdigit() and 0 < int(done) < int(total):
+        elapsed = (datetime.now(UTC) - run_started).total_seconds()
+        eta_seconds = round(elapsed / int(done) * (int(total) - int(done)))
 
     return {
-        "status": kv.get(STATUS_KEY, "idle"),
-        "progress": kv.get(PROGRESS_KEY, "0/0"),
+        "status": status,
+        "progress": progress,
         "target_model": kv.get(TARGET_KEY, ""),
+        "eta_seconds": eta_seconds,
+        "cost_so_far": cost_so_far,
+        "previous_model": previous[0] if previous else None,
+        "previous_dimensions": previous[1] if previous else None,
     }
 
 
-async def estimate(target_model: str) -> dict:
-    """Count chunks/episodes that would be re-embedded under target_model."""
+async def estimate(target_model: str, dimensions: int | None = None) -> dict:
+    """Pending chunks/episodes, tokens and cost of re-embedding under (target_model, dims).
+
+    `dimensions` None means: the configured dims when target_model is the configured
+    model, else that model's default. Cost is None when pricing is unavailable.
+    """
     async with async_session() as session:
-        target_dim = await _target_dim(session, target_model)
-        chunk_count = await _count_pending(session, target_model, target_dim)
-        ep_result = await session.execute(
-            select(func.count(func.distinct(TranscriptChunk.transcript_id))).where(_pending(target_model, target_dim))
+        if dimensions is None:
+            config = await get_embedding_config(session)
+            dimensions = config.dimensions if config.model == target_model else default_dimensions(target_model)
+        chunk_count = await _count_pending(session, target_model, dimensions)
+        per_episode = await session.execute(
+            _pending_select(
+                Podcast.title,
+                Episode.title,
+                Transcript.summary,
+                func.count(TranscriptChunk.id),
+                func.coalesce(func.sum(func.length(TranscriptChunk.text)), 0),
+                target_model=target_model,
+                target_dim=dimensions,
+            ).group_by(Episode.id, Podcast.title, Episode.title, Transcript.summary)
         )
-        episode_count = int(ep_result.scalar() or 0)
+        chars = 0
+        episode_count = 0
+        for podcast_title, episode_title, summary, n, text_chars in per_episode.all():
+            episode_count += 1
+            chars += int(text_chars) + n * len(build_context_header(podcast_title, episode_title, summary))
+        api_key = await get_api_key(session)
+        cap = await costs.get_budget(session)
+        remaining = round(max(cap - await costs.month_spend(session), 0.0), 6) if cap is not None else None
+
+    tokens = chars // CHARS_PER_TOKEN
+    price = None
+    if chunk_count:
+        try:
+            async with OpenRouterClient(api_key=api_key) as client:
+                price = await client.prompt_price(target_model)
+        except Exception as e:
+            logger.warning("Re-embed estimate: pricing unavailable for %s: %r", target_model, e)
+    cost = round(tokens * price, 6) if price is not None else (0.0 if not chunk_count else None)
     return {
         "chunks": chunk_count,
         "episodes": episode_count,
         "target_model": target_model,
+        "target_dimensions": dimensions,
+        "estimated_tokens": tokens,
+        "estimated_cost": cost,
+        "budget_remaining": remaining,
+        "exceeds_budget": cost is not None and remaining is not None and cost > remaining,
     }
 
 
@@ -166,12 +264,19 @@ async def _reembed_loop(target_model: str) -> None:
     """The long-running worker: batched per episode, one commit per fetch batch."""
     logger.info("Re-embed: starting under %s", target_model)
     total_done = 0
+    target_dim: int | None = None
+    total = 0
     try:
         async with async_session() as session:
             config = await get_embedding_config(session)
             dimensions = config.request_dimensions if config.model == target_model else None
             target_dim = config.dimensions if config.model == target_model else None
             total = await _count_pending(session, target_model, target_dim)
+            now = datetime.now(UTC).isoformat()
+            previous_status = await session.get(Setting, STATUS_KEY)
+            if not (previous_status and previous_status.value == "paused"):
+                await _set_setting(session, STARTED_AT_KEY, now)
+            await _set_setting(session, RUN_STARTED_AT_KEY, now)
             await _set_setting(session, STATUS_KEY, "running")
             await _set_setting(session, PROGRESS_KEY, f"0/{total}")
             await _set_setting(session, TARGET_KEY, target_model)
@@ -183,6 +288,7 @@ async def _reembed_loop(target_model: str) -> None:
                 await _set_setting(session, STATUS_KEY, "idle")
                 await _set_setting(session, PROGRESS_KEY, "0/0")
                 await session.commit()
+            await _clear_previous_if_done(target_model)
             logger.info("Re-embed: nothing to do")
             return
 
@@ -195,12 +301,19 @@ async def _reembed_loop(target_model: str) -> None:
                         logger.warning("Re-embed: monthly budget reached, paused at %d/%d chunks", total_done, total)
                         return
                     result = await session.execute(
-                        select(TranscriptChunk, Episode, Podcast.title, Transcript.summary)
-                        .join(Transcript, Transcript.id == TranscriptChunk.transcript_id)
-                        .join(Episode, Episode.id == Transcript.episode_id)
-                        .join(Podcast, Podcast.id == Episode.podcast_id)
-                        .where(_pending(target_model, target_dim))
-                        .order_by(TranscriptChunk.transcript_id, TranscriptChunk.chunk_index)
+                        _pending_select(
+                            TranscriptChunk,
+                            Episode,
+                            Podcast.title,
+                            Transcript.summary,
+                            target_model=target_model,
+                            target_dim=target_dim,
+                        )
+                        .order_by(
+                            Episode.published_at.desc().nulls_last(),
+                            TranscriptChunk.transcript_id,
+                            TranscriptChunk.chunk_index,
+                        )
                         .limit(BATCH_SIZE)
                     )
                     rows = result.all()
@@ -230,6 +343,7 @@ async def _reembed_loop(target_model: str) -> None:
             await _set_setting(session, STATUS_KEY, "idle")
             await _set_setting(session, PROGRESS_KEY, f"{total_done}/{total_done}")
             await session.commit()
+        await _clear_previous_if_done(target_model)
         logger.info("Re-embed: done — %d chunks under %s", total_done, target_model)
 
     except asyncio.CancelledError:
@@ -243,6 +357,41 @@ async def _reembed_loop(target_model: str) -> None:
         async with async_session() as session:
             await _set_setting(session, STATUS_KEY, "error")
             await session.commit()
+        await _refresh_progress(target_model, target_dim, total)
+
+
+async def _clear_previous_if_done(target_model: str) -> None:
+    async with async_session() as session:
+        config = await get_embedding_config(session)
+        if config.model != target_model or await _count_pending(session, config.model, config.dimensions):
+            return
+    await cutover.clear_previous()
+
+
+async def _refresh_progress(target_model: str, target_dim: int | None, total: int) -> None:
+    """After a mid-batch failure earlier episodes of the batch may be committed: recount."""
+    try:
+        async with async_session() as session:
+            remaining = await _count_pending(session, target_model, target_dim)
+            await _set_setting(session, PROGRESS_KEY, f"{max(total - remaining, 0)}/{total}")
+            await session.commit()
+    except Exception:
+        logger.exception("Re-embed: could not refresh progress")
+
+
+async def resume_if_paused() -> dict | None:
+    """Resume a budget-paused run once the cap allows (called from the sync_due tick)."""
+    async with async_session() as session:
+        status = await session.get(Setting, STATUS_KEY)
+        if not status or status.value != "paused" or await costs.budget_reached(session):
+            return None
+        config = await get_embedding_config(session)
+    logger.info("Re-embed: budget available again, resuming")
+    return await trigger_reembed(config.model)
+
+
+def is_running() -> bool:
+    return bool(_current_task and not _current_task.done())
 
 
 async def trigger_reembed(target_model: str) -> dict:

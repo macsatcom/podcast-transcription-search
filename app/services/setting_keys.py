@@ -38,3 +38,8 @@ MONTHLY_BUDGET_USD = "monthly_budget_usd"
 RERANK_MODEL = "rerank_model"
 # "true" opts the public portal search into (paid) reranking.
 RERANK_PORTAL = "rerank_portal"
+
+# System-managed (not in the settings allow-list): the (model, dims) being migrated away from.
+# Set when a settings save changes the effective embedding config; cleared when the re-embed finishes.
+EMBEDDING_PREVIOUS_MODEL = "embedding_previous_model"
+EMBEDDING_PREVIOUS_DIMENSIONS = "embedding_previous_dimensions"

@@ -10,8 +10,9 @@ from app import auth
 from app.adapters.abs import ABSSourceAdapter
 from app.database import get_db
 from app.models.setting import Setting
-from app.services import notify, reembed, setting_keys
-from app.services.settings_service import SettingsService, get_embedding_model
+from app.services import costs, cutover, notify, reembed, setting_keys
+from app.services.embedder import get_embedding_config
+from app.services.settings_service import SettingsService
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +93,7 @@ async def update_settings(
             status_code=422,
             detail=f"embedding_dimensions must be one of {list(setting_keys.SUPPORTED_EMBEDDING_DIMENSIONS)}",
         )
-    embedding_model_changed_to: str | None = None
-    embedding_dimensions_changed = False
+    before = await get_embedding_config(db)
     for key, value in body.items():
         if key in VALID_KEYS:
             existing = await db.get(Setting, key)
@@ -104,19 +104,18 @@ async def update_settings(
                 existing.value = value
             else:
                 db.add(Setting(key=key, value=value))
-            if key == "embedding_model" and value and value != old_value:
-                embedding_model_changed_to = value
-            if key == setting_keys.EMBEDDING_DIMENSIONS and value != (old_value or ""):
-                embedding_dimensions_changed = True
+    await db.flush()
+    after = await get_embedding_config(db)
+    changed = (after.model, after.dimensions) != (before.model, before.dimensions)
+    if changed:
+        # Search keeps reading the old vectors (dual-read) until the re-embed finishes.
+        await cutover.set_previous(db, before.model, before.dimensions)
     await db.commit()
 
     response: dict = {"status": "saved"}
     # Re-embeds (paid) only start here, on an explicit change, never at startup.
-    if embedding_dimensions_changed and not embedding_model_changed_to:
-        embedding_model_changed_to = await get_embedding_model(db)
-    if embedding_model_changed_to:
-        result = await reembed.trigger_reembed(embedding_model_changed_to)
-        response["reembed"] = result
+    if changed:
+        response["reembed"] = await reembed.trigger_reembed(after.model)
     return response
 
 
@@ -181,8 +180,34 @@ async def reembed_status():
 
 
 @router.get("/reembed/estimate")
-async def reembed_estimate(target_model: str):
-    return await reembed.estimate(target_model)
+async def reembed_estimate(target_model: str | None = None, dimensions: str = "", db: AsyncSession = Depends(get_db)):
+    """Estimate for a (possibly not yet saved) config; defaults to the current one."""
+    dims = dimensions.strip()
+    if dims and dims not in {str(d) for d in setting_keys.SUPPORTED_EMBEDDING_DIMENSIONS}:
+        raise HTTPException(status_code=422, detail="Unsupported embedding dimensions")
+    model = (target_model or "").strip() or (await get_embedding_config(db)).model
+    return await reembed.estimate(model, int(dims) if dims else None)
+
+
+@router.post("/reembed/start")
+async def reembed_start(db: AsyncSession = Depends(get_db)):
+    """Re-embed now / resume. Idempotent: a running re-embed is left alone."""
+    if reembed.is_running():
+        return {"started": False, "reason": "already_running"}
+    await costs.ensure_budget_available(db)
+    config = await get_embedding_config(db)
+    return await reembed.trigger_reembed(config.model)
+
+
+@router.post("/reembed/finish")
+async def reembed_finish(db: AsyncSession = Depends(get_db)):
+    """Drop the legacy 3072 index if no 3072 rows remain, then VACUUM ANALYZE."""
+    if reembed.is_running() or await reembed.count_pending_current(db) > 0:
+        raise HTTPException(status_code=409, detail="Re-embedding is not finished yet.")
+    if await cutover.get_previous(db) is not None:
+        raise HTTPException(status_code=409, detail="The cutover is still active.")
+    await db.rollback()  # release the read snapshot before VACUUM
+    return await cutover.finish()
 
 
 @router.post("/reembed/cancel")

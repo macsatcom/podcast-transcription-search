@@ -10,6 +10,7 @@ from app.models.episode import Episode
 from app.models.podcast import Podcast
 from app.models.topic import EpisodeTopic, TopicCluster
 from app.models.transcript import Transcript, TranscriptChunk
+from app.services import cutover
 from app.services.clustering import is_clustering_running, run_clustering
 from app.services.embedder import get_embedding_config
 from app.services.openrouter import OpenRouterClient, get_api_key
@@ -179,7 +180,9 @@ async def rag_query(
 
 
 @router.post("/clusters/refresh")
-async def refresh_clusters():
+async def refresh_clusters(db: AsyncSession = Depends(get_db)):
+    if await cutover.get_previous(db) is not None:
+        return {"status": "skipped", "message": "Topics are available after re-embedding finishes."}
     if is_clustering_running():
         return {"status": "already_running"}
     asyncio.create_task(run_clustering())

@@ -85,11 +85,16 @@ class EmbeddingConfig:
         return self.dimensions
 
 
+def default_dimensions(model: str) -> int:
+    """The dimension used when `embedding_dimensions` is empty."""
+    return LEGACY_EMBEDDING_DIMENSIONS if model == DEFAULT_EMBEDDING_MODEL else DEFAULT_EMBEDDING_DIMENSIONS
+
+
 async def get_embedding_config(session: AsyncSession) -> EmbeddingConfig:
     """Resolve model, dimensions and query prefix from settings."""
     svc = SettingsService(session)
     model = await get_embedding_model(session)
-    default_dims = LEGACY_EMBEDDING_DIMENSIONS if model == DEFAULT_EMBEDDING_MODEL else DEFAULT_EMBEDDING_DIMENSIONS
+    default_dims = default_dimensions(model)
     explicit = bool(await svc.get_str(EMBEDDING_DIMENSIONS))
     dimensions = await svc.get_int(EMBEDDING_DIMENSIONS, default_dims)
     prefix = await svc.get_str(EMBEDDING_QUERY_PREFIX)
