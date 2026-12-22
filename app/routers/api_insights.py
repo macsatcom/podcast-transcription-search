@@ -87,7 +87,9 @@ async def topic_episodes(
     return await topic_episodes_query(db, topic_id, pid_list)
 
 
-async def topic_episodes_query(db: AsyncSession, topic_id: UUID, pid_list: list[str] | None) -> list[dict]:
+async def topic_episodes_query(
+    db: AsyncSession, topic_id: UUID, pid_list: list[str] | None, ready_only: bool = False
+) -> list[dict]:
     """pid_list=None means all podcasts; [] means no results."""
     if pid_list is not None and not pid_list:
         return []
@@ -99,6 +101,8 @@ async def topic_episodes_query(db: AsyncSession, topic_id: UUID, pid_list: list[
     )
     if pid_list:
         query = query.where(Episode.podcast_id.in_(pid_list))
+    if ready_only:
+        query = query.where(Episode.status == "ready")
     query = query.order_by(EpisodeTopic.score.desc()).limit(100)
 
     result = await db.execute(query)

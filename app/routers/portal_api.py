@@ -168,7 +168,7 @@ async def portal_topic_episodes(
     portal_ids: list[str] = Depends(get_portal_podcast_ids),
     db: AsyncSession = Depends(get_db),
 ):
-    return await topic_episodes_query(db, topic_id, scope_podcast_ids(portal_ids, _split(podcast_ids)))
+    return await topic_episodes_query(db, topic_id, scope_podcast_ids(portal_ids, _split(podcast_ids)), ready_only=True)
 
 
 @router.post("/api/insights/rag", dependencies=[Depends(rag_rate_limit)])

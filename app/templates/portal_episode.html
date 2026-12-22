@@ -109,7 +109,8 @@
         Back to search
       </a>
 
-      <div x-show="!loading">
+      <div x-show="notFound" class="loading">Episode not found</div>
+      <div x-show="!loading && !notFound">
         <h1 class="episode-title" x-text="episode.title"></h1>
         <p class="episode-date" x-text="episode.published_at ? new Date(episode.published_at).toLocaleDateString(undefined, {day:'numeric', month:'long', year:'numeric'}) : ''"></p>
 
@@ -152,6 +153,7 @@
         secImage: {{ portal.secondary_image|tojson }},
         hasBg: !!({{ portal.background_image|tojson }} || {{ portal.secondary_image|tojson }}),
         loading: true,
+        notFound: false,
         episode: {},
         summary: '',
         chunks: [],
@@ -163,6 +165,7 @@
               fetch('/api/episodes/' + this.episodeId),
               fetch('/api/episodes/' + this.episodeId + '/chunks'),
             ]);
+            if (!epRes.ok) { this.notFound = true; this.loading = false; return; }
             const data = await epRes.json();
             this.episode = data;
             this.summary = data.transcript?.summary || '';
