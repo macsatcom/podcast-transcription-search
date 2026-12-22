@@ -56,7 +56,10 @@ async def poll_feed(source_config_id, adapter: RSSSourceAdapter | None = None) -
         await session.commit()
 
     if auto_process and new_episode_ids:
-        await episode_queue.enqueue_episodes(new_episode_ids)
-        logger.info("RSS poll: enqueued %d new episodes for podcast %s", len(new_episode_ids), podcast.id)
+        try:
+            await episode_queue.enqueue_episodes(new_episode_ids)
+            logger.info("RSS poll: enqueued %d new episodes for podcast %s", len(new_episode_ids), podcast.id)
+        except Exception:
+            logger.exception("RSS poll: failed to enqueue new episodes for podcast %s", podcast.id)
 
     return len(new_episode_ids), 0

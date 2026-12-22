@@ -19,6 +19,7 @@ from app.adapters.rss import RSSSourceAdapter
 from app.database import async_session
 from app.models.source_config import SourceConfig
 from app.services import abs_poller, rss_poller
+from app.services.queue_manager import episode_queue
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +117,13 @@ async def sync_due_sources() -> list[SyncResult]:
             .all()
         )
 
-    return [await sync_source(source_id) for source_id in ids]
+    results = [await sync_source(source_id) for source_id in ids]
+    # Safety net: pick up `new` episodes whose enqueue after commit failed.
+    try:
+        await episode_queue.enqueue_new_auto()
+    except Exception:
+        logger.exception("Failed to enqueue new auto-process episodes")
+    return results
 
 
 async def sync_all() -> list[SyncResult]:

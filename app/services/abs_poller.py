@@ -93,8 +93,11 @@ async def poll_abs_source(source_config_id, adapter: ABSSourceAdapter | None = N
         await session.commit()
 
         if new_episodes and podcast.auto_process:
-            await episode_queue.enqueue_episodes([str(ep.id) for ep in new_episodes])
-            logger.info("ABS poll: enqueued %d new episodes for %s", len(new_episodes), podcast.title)
+            try:
+                await episode_queue.enqueue_episodes([str(ep.id) for ep in new_episodes])
+                logger.info("ABS poll: enqueued %d new episodes for %s", len(new_episodes), podcast.title)
+            except Exception:
+                logger.exception("ABS poll: failed to enqueue new episodes for %s", podcast.title)
 
     return len(new_episodes), skipped
 

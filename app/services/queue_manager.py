@@ -7,6 +7,7 @@ from sqlalchemy import func, select, update
 from app.config import settings
 from app.database import async_session
 from app.models.episode import Episode
+from app.models.podcast import Podcast
 from app.services.pipeline import process_episode
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,21 @@ class EpisodeQueue:
             result = await session.execute(
                 select(Episode.id)
                 .where(Episode.status.in_(["new", "error"]))
+                .order_by(Episode.created_at.asc())
+                .limit(limit)
+            )
+            ids = [str(row[0]) for row in result.all()]
+        if ids:
+            await self.enqueue_episodes(ids)
+        return len(ids)
+
+    async def enqueue_new_auto(self, limit: int = 500) -> int:
+        """Enqueue `new` episodes of auto_process podcasts; `error` episodes are left alone."""
+        async with async_session() as session:
+            result = await session.execute(
+                select(Episode.id)
+                .join(Podcast, Podcast.id == Episode.podcast_id)
+                .where(Episode.status == "new", Podcast.auto_process)
                 .order_by(Episode.created_at.asc())
                 .limit(limit)
             )

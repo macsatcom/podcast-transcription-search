@@ -298,3 +298,69 @@ async def test_abs_poller_uses_db_settings_and_records_unavailable(
     assert e2.status == "new"
     assert e2.error_message is None
     assert (await db_session.execute(select(func.count()).where(Episode.podcast_id == pid))).scalar_one() == 2
+
+
+@pytest.fixture
+def failing_enqueue(monkeypatch):
+    from app.services.queue_manager import episode_queue
+
+    async def boom(ids):
+        raise RuntimeError("queue broken")
+
+    monkeypatch.setattr(episode_queue, "enqueue_episodes", boom)
+
+
+async def test_rss_enqueue_failure_does_not_fail_sync(db_session, podcast, seeded_rss_source, slow_poll, failing_enqueue):
+    podcast.auto_process = True
+    await db_session.commit()
+    r = await sync.sync_source(seeded_rss_source.id)
+    assert r.status == "ok" and r.new == 2
+    assert await _episode_count(db_session, podcast) == 2
+    assert (await _reload(db_session, seeded_rss_source)).consecutive_failures == 0
+
+
+async def test_abs_enqueue_failure_does_not_fail_sync(
+    db_session, podcast, isolated, abs_db_settings, httpx_mock, failing_enqueue
+):
+    podcast.auto_process = True
+    await db_session.commit()
+    cfg = await _add_source(db_session, podcast, source_type="abs")
+    cfg.url = "li1"
+    await db_session.commit()
+    _mock_abs_item(httpx_mock, [{"id": "e1", "title": "One", "audioFile": {"ino": "i1"}}])
+    r = await sync.sync_source(cfg.id)
+    assert r.status == "ok" and r.new == 1
+    assert await _episode_count(db_session, podcast) == 1
+
+
+async def test_sync_due_enqueues_new_episodes_of_auto_podcasts(db_session, podcast, isolated, monkeypatch):
+    from app.services.queue_manager import episode_queue
+
+    auto = Podcast(title="Sync auto", auto_process=True)
+    db_session.add(auto)
+    await db_session.commit()
+    auto_id = auto.id
+    try:
+        new_auto = Episode(podcast_id=auto.id, guid="n-a", title="n-a", audio_url="https://example.com/n-a.mp3", status="new")
+        err_auto = Episode(podcast_id=auto.id, guid="e-a", title="e-a", audio_url="https://example.com/e-a.mp3", status="error")
+        new_manual = Episode(podcast_id=podcast.id, guid="n-m", title="n-m", audio_url="https://example.com/n-m.mp3", status="new")
+        db_session.add_all([new_auto, err_auto, new_manual])
+        await db_session.flush()
+        new_auto_id, err_auto_id, new_manual_id = str(new_auto.id), str(err_auto.id), str(new_manual.id)
+        await db_session.commit()
+
+        enqueued: list[str] = []
+
+        async def capture(ids):
+            enqueued.extend(str(i) for i in ids)
+
+        monkeypatch.setattr(episode_queue, "enqueue_episodes", capture)
+        await sync.sync_due_sources()
+        assert new_auto_id in enqueued
+        assert err_auto_id not in enqueued
+        assert new_manual_id not in enqueued
+    finally:
+        await db_session.rollback()
+        await db_session.execute(delete(Episode).where(Episode.podcast_id == auto_id))
+        await db_session.execute(delete(Podcast).where(Podcast.id == auto_id))
+        await db_session.commit()
