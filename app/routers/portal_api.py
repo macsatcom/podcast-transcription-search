@@ -70,7 +70,15 @@ def _in_scope(portal_ids: list[str], podcast_id) -> bool:
     return not portal_ids or str(podcast_id).lower() in {p.lower() for p in portal_ids}
 
 
-@router.get("/api/search")
+def search_rate_limit() -> None:
+    """Placeholder; each portal app overrides it with its own per-process limiter."""
+
+
+def rag_rate_limit() -> None:
+    """Placeholder; each portal app overrides it with its own per-process limiter."""
+
+
+@router.get("/api/search", dependencies=[Depends(search_rate_limit)])
 async def portal_search(
     q: str = Query(""),
     nq: str = Query(""),
@@ -163,7 +171,7 @@ async def portal_topic_episodes(
     return await topic_episodes_query(db, topic_id, scope_podcast_ids(portal_ids, _split(podcast_ids)))
 
 
-@router.post("/api/insights/rag")
+@router.post("/api/insights/rag", dependencies=[Depends(rag_rate_limit)])
 async def portal_rag_query(
     body: dict,
     portal_ids: list[str] = Depends(get_portal_podcast_ids),

@@ -232,3 +232,26 @@ async def test_portal_hides_non_ready_episodes(portal_client_scoped_to_A, seeded
     assert str(failed.id) not in {e["id"] for e in listed}
     assert (await c.get(f"/api/episodes/{failed.id}")).status_code == 404
     assert (await c.get(f"/api/episodes/{failed.id}/chunks")).status_code == 404
+
+
+@pytest_asyncio.fixture
+def mock_rag():
+    with patch("app.routers.portal_api.ask_question", new=AsyncMock(return_value={"answer": "x"})) as ask:
+        yield ask
+
+
+async def test_portal_rag_rate_limited(portal_client, mock_rag):
+    for _ in range(10):
+        r = await portal_client.post("/api/insights/rag", json={"question": "hi"})
+        assert r.status_code == 200
+    r = await portal_client.post("/api/insights/rag", json={"question": "hi"})
+    assert r.status_code == 429
+
+
+async def test_portal_search_rate_limited(portal_client):
+    with patch("app.routers.portal_api.run_search", new=AsyncMock(return_value={"results": []})):
+        for _ in range(60):
+            r = await portal_client.get("/api/search", params={"q": "x"})
+            assert r.status_code == 200
+        r = await portal_client.get("/api/search", params={"q": "x"})
+    assert r.status_code == 429

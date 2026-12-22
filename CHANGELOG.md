@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **Expiring, password-bound sessions** — login cookies now expire after 7 days,
+  are invalidated by a password change, and are marked `Secure` over HTTPS.
+  The token format changed, so existing users are logged out once.
+- **Portal rate limits and login throttling** — portal search (60/min) and RAG
+  (10/min) are rate limited per IP, and 5 failed portal logins in 15 minutes
+  lock out that IP for 15 minutes.
+
 ## [0.19.3] - 2026-06-16
 
 ### Added

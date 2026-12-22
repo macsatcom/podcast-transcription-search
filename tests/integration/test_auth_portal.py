@@ -279,3 +279,81 @@ def test_portal_unauthorized_api_returns_401_json():
 
     assert response.status_code == 401
     assert json.loads(response.body) == {"detail": "authentication required"}
+
+
+async def _auth_portal_client(db_session, monkeypatch, tmp_path):
+    import random
+    import uuid
+
+    from httpx import ASGITransport, AsyncClient
+
+    from app.config import settings
+    from app.models.portal import Portal
+    from app.portal_server import create_app
+
+    portal = Portal(
+        id=uuid.uuid4(),
+        title="Locked Portal",
+        slug=f"p-{uuid.uuid4().hex[:8]}",
+        port=random.randint(20000, 60000),
+        podcast_ids=[],
+        auth_enabled=True,
+        auth_username="guest",
+        auth_password_hash=auth.hash_password("letmein"),
+    )
+    db_session.add(portal)
+    await db_session.commit()
+    monkeypatch.setenv("PORTAL_ID", str(portal.id))
+    monkeypatch.setattr(settings, "portal_images_dir", str(tmp_path / "portal_images"))
+    app = create_app()
+    app.state.auth_enabled = True
+    app.state.auth_username = "guest"
+    app.state.auth_password_hash = portal.auth_password_hash
+    app.state.portal_title = portal.title
+    app.state.session_secret = "test-secret"
+    app.state.portal_podcast_ids = []
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test"), portal
+
+
+@pytest_asyncio.fixture
+async def portal_client_with_auth(db_session, monkeypatch, tmp_path):
+    client, portal = await _auth_portal_client(db_session, monkeypatch, tmp_path)
+    async with client as c:
+        yield c
+    await db_session.delete(portal)
+    await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_portal_login_locks_after_5_failures(portal_client_with_auth):
+    for _ in range(5):
+        r = await portal_client_with_auth.post("/login", data={"username": "guest", "password": "nope"})
+        assert r.status_code == 401
+    r = await portal_client_with_auth.post("/login", data={"username": "guest", "password": "letmein"})
+    assert r.status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_portal_successful_login_not_counted(portal_client_with_auth):
+    for _ in range(6):
+        r = await portal_client_with_auth.post("/login", data={"username": "guest", "password": "letmein"})
+        assert r.status_code == 303
+
+
+@pytest.mark.asyncio
+async def test_portal_login_sets_working_session_cookie(portal_client_with_auth):
+    assert (await portal_client_with_auth.get("/api/insights/topics")).status_code == 401
+    r = await portal_client_with_auth.post("/login", data={"username": "guest", "password": "letmein"})
+    assert r.status_code == 303
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=lax" in cookie and "secure" not in cookie
+    assert (await portal_client_with_auth.get("/api/insights/topics")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_portal_session_invalid_after_password_change(portal_client_with_auth):
+    r = await portal_client_with_auth.post("/login", data={"username": "guest", "password": "letmein"})
+    assert r.status_code == 303
+    app = portal_client_with_auth._transport.app
+    app.state.auth_password_hash = auth.hash_password("changed")
+    assert (await portal_client_with_auth.get("/api/insights/topics")).status_code == 401

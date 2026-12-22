@@ -217,7 +217,7 @@ async def main_auth_guard(request: Request, call_next):
         return await call_next(request)
 
     token = request.cookies.get(auth.SESSION_COOKIE)
-    payload = auth.verify_token(state.secret, token)
+    payload = auth.read_session_token(state.secret, token, state.password_hash, auth.SESSION_MAX_AGE)
     if payload and payload.get("scope") == "main":
         return await call_next(request)
 

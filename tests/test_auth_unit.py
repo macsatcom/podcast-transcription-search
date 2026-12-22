@@ -57,3 +57,35 @@ def test_hash_password_raises_controlled_error_when_bcrypt_backend_missing(monke
 
     with pytest.raises(RuntimeError, match="bcrypt backend unavailable"):
         hash_password("s3cret")
+
+
+def test_session_token_roundtrip():
+    from app.auth import make_session_token, read_session_token
+
+    token = make_session_token("secret", {"scope": "main"}, "hash-1")
+    assert read_session_token("secret", token, "hash-1", max_age=60) == {"scope": "main"}
+
+
+def test_session_invalid_after_password_change():
+    from app.auth import make_session_token, read_session_token
+
+    token = make_session_token("secret", {"scope": "main"}, "hash-1")
+    assert read_session_token("secret", token, "hash-2", max_age=60) is None
+
+
+def test_session_expired():
+    import time
+
+    from app.auth import make_session_token, read_session_token
+
+    token = make_session_token("secret", {"scope": "main"}, "hash-1")
+    time.sleep(1.1)
+    assert read_session_token("secret", token, "hash-1", max_age=0) is None
+
+
+def test_session_rejects_garbage_and_legacy_tokens():
+    from app.auth import read_session_token
+
+    assert read_session_token("secret", "", "h", max_age=60) is None
+    assert read_session_token("secret", "garbage", "h", max_age=60) is None
+    assert read_session_token("secret", sign_token("secret", {"scope": "main"}), "h", max_age=60) is None

@@ -1,3 +1,4 @@
+import hmac
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Form, Query, Request
@@ -38,7 +39,8 @@ async def login_submit(
     db: AsyncSession = Depends(get_db),
 ):
     state = await auth.load_main_auth_state(db)
-    ok = username == state.username and auth.verify_password(password, state.password_hash)
+    username_ok = hmac.compare_digest(username.encode("utf-8"), state.username.encode("utf-8"))
+    ok = auth.verify_password(password, state.password_hash) and username_ok
 
     if not ok:
         return templates.TemplateResponse(
@@ -52,13 +54,15 @@ async def login_submit(
             status_code=401,
         )
 
-    token = auth.sign_token(state.secret, {"scope": "main"})
+    token = auth.make_session_token(state.secret, {"scope": "main"}, state.password_hash)
     response = RedirectResponse(_safe_next(next_path), status_code=303)
     response.set_cookie(
         auth.SESSION_COOKIE,
         token,
         httponly=True,
         samesite="lax",
+        secure=request.url.scheme == "https",
+        max_age=auth.SESSION_MAX_AGE,
         path="/",
     )
     return response

@@ -7,12 +7,13 @@ Pure functions with no FastAPI coupling. Used by both the main app
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 import time
 from dataclasses import dataclass
 
 import bcrypt
-from itsdangerous import BadData, URLSafeSerializer
+from itsdangerous import BadData, URLSafeSerializer, URLSafeTimedSerializer
 from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -28,6 +29,10 @@ PUBLIC_PATHS = {"/healthz", "/login", "/logout"}
 PUBLIC_PREFIXES = ("/static",)
 
 _TOKEN_SALT = "pts-auth"
+_SESSION_SALT = "pts-session"
+
+# Session lifetime for both main and portal logins.
+SESSION_MAX_AGE = 7 * 24 * 3600
 
 # Settings keys (main scope).
 AUTH_MAIN_ENABLED = "auth_main_enabled"
@@ -74,6 +79,31 @@ def verify_token(secret: str, token: str | None) -> dict | None:
     except (BadData, ValueError, TypeError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def password_fingerprint(password_hash: str) -> str:
+    """Short digest of the stored hash; embedded in sessions so a password change invalidates them."""
+    return hashlib.sha256(password_hash.encode("utf-8")).hexdigest()[:16]
+
+
+def make_session_token(secret: str, payload: dict, password_hash: str) -> str:
+    """Sign ``payload`` into a timestamped token bound to the current password."""
+    serializer = URLSafeTimedSerializer(secret, salt=_SESSION_SALT)
+    return serializer.dumps({**payload, "pw": password_fingerprint(password_hash)})
+
+
+def read_session_token(secret: str, token: str | None, password_hash: str, max_age: int) -> dict | None:
+    """Return the payload (without ``pw``) if valid, unexpired and password-bound, else None."""
+    if not token:
+        return None
+    serializer = URLSafeTimedSerializer(secret, salt=_SESSION_SALT)
+    try:
+        data = serializer.loads(token, max_age=max_age)
+    except (BadData, ValueError, TypeError):
+        return None
+    if not isinstance(data, dict) or data.pop("pw", None) != password_fingerprint(password_hash):
+        return None
+    return data
 
 
 def generate_secret() -> str:

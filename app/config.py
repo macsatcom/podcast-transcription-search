@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     max_concurrent_processing: int = 2
     abs_url: str = ""
     abs_api_key: str = ""
+    trust_proxy_headers: bool = False
 
     model_config = {
         "env_file": ".env",

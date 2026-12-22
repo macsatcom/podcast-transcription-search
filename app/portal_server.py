@@ -1,3 +1,4 @@
+import hmac
 import os
 import uuid
 from pathlib import Path
@@ -10,6 +11,12 @@ from fastapi.templating import Jinja2Templates
 
 from app import auth
 from app.config import settings
+from app.utils.ratelimit import SlidingWindowLimiter, client_ip, ratelimit_dependency
+
+LOGIN_MAX_FAILURES = 5
+LOGIN_WINDOW_S = 15 * 60
+SEARCH_LIMIT_PER_MIN = 60
+RAG_LIMIT_PER_MIN = 10
 
 
 def _is_portal_public_path(path: str) -> bool:
@@ -35,6 +42,9 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Portal")
     app.state.portal_id = portal_id
     templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+    app.state.login_limiter = SlidingWindowLimiter(LOGIN_MAX_FAILURES, LOGIN_WINDOW_S)
+    app.state.search_limiter = SlidingWindowLimiter(SEARCH_LIMIT_PER_MIN, 60)
+    app.state.rag_limiter = SlidingWindowLimiter(RAG_LIMIT_PER_MIN, 60)
 
     @app.on_event("startup")
     async def load_portal_auth_state() -> None:
@@ -62,7 +72,12 @@ def create_app() -> FastAPI:
             return await call_next(request)
 
         token = request.cookies.get(auth.SESSION_COOKIE)
-        payload = auth.verify_token(getattr(app.state, "session_secret", ""), token)
+        payload = auth.read_session_token(
+            getattr(app.state, "session_secret", ""),
+            token,
+            getattr(app.state, "auth_password_hash", ""),
+            auth.SESSION_MAX_AGE,
+        )
         if payload and payload.get("scope") == "portal" and payload.get("id") == str(portal_id):
             return await call_next(request)
 
@@ -80,6 +95,8 @@ def create_app() -> FastAPI:
     from app.routers import portal_api
 
     app.include_router(portal_api.router)
+    app.dependency_overrides[portal_api.search_rate_limit] = ratelimit_dependency(app.state.search_limiter)
+    app.dependency_overrides[portal_api.rag_rate_limit] = ratelimit_dependency(app.state.rag_limiter)
 
     portal_router = APIRouter()
 
@@ -107,11 +124,14 @@ def create_app() -> FastAPI:
         password: str = Form(""),
         next: str = Form("/"),
     ):
-        ok = username == getattr(app.state, "auth_username", "") and auth.verify_password(
-            password,
-            getattr(app.state, "auth_password_hash", ""),
-        )
+        ip = client_ip(request)
+        if app.state.login_limiter.is_limited(ip):
+            return JSONResponse({"detail": "too many failed login attempts"}, status_code=429)
+        expected_username = getattr(app.state, "auth_username", "")
+        username_ok = hmac.compare_digest(username.encode("utf-8"), expected_username.encode("utf-8"))
+        ok = auth.verify_password(password, getattr(app.state, "auth_password_hash", "")) and username_ok
         if not ok:
+            app.state.login_limiter.hit(ip)
             return templates.TemplateResponse(
                 request,
                 "login.html",
@@ -123,9 +143,10 @@ def create_app() -> FastAPI:
                 status_code=401,
             )
 
-        token = auth.sign_token(
+        token = auth.make_session_token(
             getattr(app.state, "session_secret", ""),
             {"scope": "portal", "id": str(portal_id)},
+            getattr(app.state, "auth_password_hash", ""),
         )
         response = RedirectResponse(_safe_next(next), status_code=303)
         response.set_cookie(
@@ -133,6 +154,8 @@ def create_app() -> FastAPI:
             token,
             httponly=True,
             samesite="lax",
+            secure=request.url.scheme == "https",
+            max_age=auth.SESSION_MAX_AGE,
             path="/",
         )
         return response
