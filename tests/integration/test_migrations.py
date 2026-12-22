@@ -55,3 +55,94 @@ async def test_migration_version_is_head(test_engine):
         rows = await conn.execute(text("SELECT version_num FROM alembic_version"))
         versions = {r[0] for r in rows}
     assert len(versions) == 1, f"Expected one alembic version, got {versions}"
+
+
+async def _seed_podcast_graph(conn) -> str:
+    pid = (
+        await conn.execute(
+            text(
+                "INSERT INTO podcasts (id, title, auto_process) VALUES (gen_random_uuid(), 'cascade', false) RETURNING id"
+            )
+        )
+    ).scalar_one()
+    eid = (
+        await conn.execute(
+            text(
+                "INSERT INTO episodes (id, podcast_id, guid, title, audio_url, status) VALUES (gen_random_uuid(), :p, 'g-cascade', 'e', 'http://a', 'ready') RETURNING id"
+            ),
+            {"p": pid},
+        )
+    ).scalar_one()
+    tid = (
+        await conn.execute(
+            text(
+                "INSERT INTO transcripts (id, episode_id, full_text) VALUES (gen_random_uuid(), :e, 'hello') RETURNING id"
+            ),
+            {"e": eid},
+        )
+    ).scalar_one()
+    await conn.execute(
+        text(
+            "INSERT INTO transcript_chunks (id, transcript_id, chunk_index, text) VALUES (gen_random_uuid(), :t, 0, 'hello')"
+        ),
+        {"t": tid},
+    )
+    topic = (
+        await conn.execute(
+            text(
+                "INSERT INTO topic_clusters (id, label, source) VALUES (gen_random_uuid(), 'x', 'manual') RETURNING id"
+            )
+        )
+    ).scalar_one()
+    await conn.execute(
+        text("INSERT INTO episode_topics (topic_id, episode_id, score) VALUES (:t, :e, 1.0)"), {"t": topic, "e": eid}
+    )
+    await conn.execute(
+        text(
+            "INSERT INTO source_configs (id, podcast_id, source_type, url, enabled) VALUES (gen_random_uuid(), :p, 'rss', 'http://f', true)"
+        ),
+        {"p": pid},
+    )
+    return pid
+
+
+@pytest.mark.asyncio
+async def test_deleting_podcast_cascades_without_orphans(test_engine):
+    async with test_engine.begin() as conn:
+        pid = await _seed_podcast_graph(conn)
+        await conn.execute(text("DELETE FROM podcasts WHERE id = :p"), {"p": pid})
+        orphans = (
+            await conn.execute(
+                text(
+                    "SELECT (SELECT count(*) FROM episodes WHERE podcast_id NOT IN (SELECT id FROM podcasts))"
+                    " + (SELECT count(*) FROM source_configs WHERE podcast_id NOT IN (SELECT id FROM podcasts))"
+                    " + (SELECT count(*) FROM transcripts WHERE episode_id NOT IN (SELECT id FROM episodes))"
+                    " + (SELECT count(*) FROM transcript_chunks WHERE transcript_id NOT IN (SELECT id FROM transcripts))"
+                    " + (SELECT count(*) FROM episode_topics WHERE episode_id NOT IN (SELECT id FROM episodes))"
+                )
+            )
+        ).scalar_one()
+        await conn.execute(text("DELETE FROM topic_clusters WHERE label = 'x'"))
+    assert orphans == 0
+
+
+@pytest.mark.asyncio
+async def test_invalid_episode_status_rejected(test_engine):
+    from sqlalchemy.exc import IntegrityError
+
+    async with test_engine.connect() as conn:
+        pid = (
+            await conn.execute(
+                text(
+                    "INSERT INTO podcasts (id, title, auto_process) VALUES (gen_random_uuid(), 'st', false) RETURNING id"
+                )
+            )
+        ).scalar_one()
+        with pytest.raises(IntegrityError):
+            await conn.execute(
+                text(
+                    "INSERT INTO episodes (id, podcast_id, guid, title, audio_url, status) VALUES (gen_random_uuid(), :p, 'g-st', 'e', 'http://a', 'bogus')"
+                ),
+                {"p": pid},
+            )
+        await conn.rollback()

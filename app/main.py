@@ -7,17 +7,13 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import func, select, text, update
+from sqlalchemy import select, text
 
 from app import auth
 from app.config import settings
-from app.database import Base, async_session, engine
+from app.database import async_session, engine
 from app.logging_config import setup_logging
-from app.models.episode import Episode
-from app.models.podcast import Podcast
 from app.models.portal import Portal
-from app.models.setting import Setting
-from app.models.source_config import SourceConfig
 from app.portal_manager import portal_manager
 from app.routers import (
     api_abs,
@@ -41,81 +37,6 @@ setup_logging(log_dir=settings.log_dir)
 logger = logging.getLogger(__name__)
 
 scheduler = AsyncIOScheduler()
-
-
-async def _deduplicate_abs_podcasts():
-    async with async_session() as session:
-        already_done = await session.get(Setting, "abs_dedup_2025")
-        if already_done:
-            return
-
-        dupes_result = await session.execute(
-            select(Podcast.abs_item_id, func.count().label("cnt"))
-            .where(Podcast.abs_item_id.is_not(None))
-            .group_by(Podcast.abs_item_id)
-            .having(func.count() > 1)
-        )
-        duplicate_ids = [row[0] for row in dupes_result.all()]
-
-        if not duplicate_ids:
-            session.add(Setting(key="abs_dedup_2025", value="1"))
-            await session.commit()
-            return
-
-        logger.info("Dedup: found %d abs_item_id values with duplicate podcasts", len(duplicate_ids))
-
-        for abs_id in duplicate_ids:
-            pods_result = await session.execute(select(Podcast).where(Podcast.abs_item_id == abs_id))
-            podcasts = list(pods_result.scalars().all())
-            if len(podcasts) < 2:
-                continue
-
-            scored = []
-            for p in podcasts:
-                ready_r = await session.execute(
-                    select(func.count(Episode.id)).where(Episode.podcast_id == p.id, Episode.status == "ready")
-                )
-                ready_count = ready_r.scalar_one() or 0
-                total_r = await session.execute(select(func.count(Episode.id)).where(Episode.podcast_id == p.id))
-                total_count = total_r.scalar_one() or 0
-                scored.append((p, ready_count, total_count))
-
-            scored.sort(key=lambda x: (x[1], x[2]), reverse=True)
-            keep = scored[0][0]
-            losers = [s[0] for s in scored[1:]]
-
-            logger.info(
-                "Dedup: keeping %s (ready=%d total=%d), removing %d duplicates",
-                keep.title,
-                scored[0][1],
-                scored[0][2],
-                len(losers),
-            )
-
-            keep_guids_result = await session.execute(select(Episode.guid).where(Episode.podcast_id == keep.id))
-            keep_guids = {row[0] for row in keep_guids_result.all()}
-
-            for loser in losers:
-                los_eps = await session.execute(select(Episode).where(Episode.podcast_id == loser.id))
-                for ep in los_eps.scalars().all():
-                    if ep.guid in keep_guids:
-                        await session.delete(ep)
-                    else:
-                        ep.podcast_id = keep.id
-
-                await session.flush()
-
-                await session.execute(
-                    update(SourceConfig).where(SourceConfig.podcast_id == loser.id).values(podcast_id=keep.id)
-                )
-
-                await session.delete(loser)
-
-            await session.flush()
-
-        session.add(Setting(key="abs_dedup_2025", value="1"))
-        await session.commit()
-        logger.info("Dedup: cleanup complete")
 
 
 async def _run_alembic_upgrade() -> None:
@@ -145,15 +66,10 @@ async def lifespan(app: FastAPI):
     os.makedirs(settings.audio_temp_dir, exist_ok=True)
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-        await conn.run_sync(Base.metadata.create_all)
 
-    # Apply Alembic migrations. 0001 is a no-op baseline; 0002+ carry the real
-    # deltas with idempotent guards, so this is safe on both fresh databases
-    # (where create_all already produced the latest schema) and legacy
-    # databases that pre-date Alembic.
+    # Alembic owns the schema: 0001 builds the baseline on a fresh database and
+    # later revisions carry every delta (including one-off data fixes).
     await _run_alembic_upgrade()
-
-    await _deduplicate_abs_podcasts()
 
     await episode_queue.start()
 

@@ -1,11 +1,22 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, Text, UniqueConstraint, func
+from sqlalchemy import CheckConstraint, DateTime, Float, ForeignKey, Integer, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
+
+EPISODE_STATUSES = (
+    "new",
+    "downloading",
+    "transcribing",
+    "summarizing",
+    "indexing",
+    "ready",
+    "error",
+    "unavailable",
+)
 
 
 class Episode(Base):
@@ -13,7 +24,7 @@ class Episode(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     podcast_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("podcasts.id"), nullable=False, index=True
+        UUID(as_uuid=True), ForeignKey("podcasts.id", ondelete="CASCADE"), nullable=False, index=True
     )
     guid: Mapped[str] = mapped_column(Text, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
@@ -38,4 +49,10 @@ class Episode(Base):
     podcast = relationship("Podcast", back_populates="episodes")
     transcript = relationship("Transcript", back_populates="episode", uselist=False, cascade="all, delete-orphan")
 
-    __table_args__ = (UniqueConstraint("podcast_id", "guid", name="uq_episode_guid"),)
+    __table_args__ = (
+        UniqueConstraint("podcast_id", "guid", name="uq_episode_guid"),
+        CheckConstraint(
+            "status IN (" + ", ".join(f"'{s}'" for s in EPISODE_STATUSES) + ")",
+            name="ck_episodes_status",
+        ),
+    )

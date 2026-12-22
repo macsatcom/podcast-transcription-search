@@ -73,7 +73,7 @@ async def test_episode_list_filters_by_podcast_ids_and_returns_title(client, db_
         title="A-1",
         audio_url="https://example.com/a1.mp3",
         published_at=datetime(2024, 3, 2, tzinfo=UTC),
-        status="done",
+        status="ready",
     )
     e2 = Episode(
         id=uuid.uuid4(),
@@ -82,12 +82,12 @@ async def test_episode_list_filters_by_podcast_ids_and_returns_title(client, db_
         title="B-1",
         audio_url="https://example.com/b1.mp3",
         published_at=datetime(2024, 3, 1, tzinfo=UTC),
-        status="done",
+        status="ready",
     )
     db_session.add_all([e1, e2])
     await db_session.flush()
 
-    resp = await client.get(f"/api/episodes?podcast_ids={p1.id}&status=done")
+    resp = await client.get(f"/api/episodes?podcast_ids={p1.id}&status=ready")
     assert resp.status_code == 200
     data = resp.json()
     assert [e["id"] for e in data] == [str(e1.id)]
@@ -109,7 +109,7 @@ async def test_episode_list_filters_done_status_with_podcast_ids(client, db_sess
         title="A done",
         audio_url="https://example.com/a-done.mp3",
         published_at=datetime(2024, 4, 3, tzinfo=UTC),
-        status="done",
+        status="ready",
     )
     db_session.add(done_1)
     db_session.add(
@@ -130,7 +130,7 @@ async def test_episode_list_filters_done_status_with_podcast_ids(client, db_sess
         title="B done",
         audio_url="https://example.com/b-done.mp3",
         published_at=datetime(2024, 4, 1, tzinfo=UTC),
-        status="done",
+        status="ready",
     )
     db_session.add(done_2)
     db_session.add(
@@ -141,12 +141,12 @@ async def test_episode_list_filters_done_status_with_podcast_ids(client, db_sess
             title="C done",
             audio_url="https://example.com/c-done.mp3",
             published_at=datetime(2024, 3, 31, tzinfo=UTC),
-            status="done",
+            status="ready",
         )
     )
     await db_session.flush()
 
-    resp = await client.get(f"/api/episodes?podcast_ids={p1.id},{p2.id}&status=done")
+    resp = await client.get(f"/api/episodes?podcast_ids={p1.id},{p2.id}&status=ready")
     assert resp.status_code == 200
     data = resp.json()
     assert [e["id"] for e in data] == [str(done_1.id), str(done_2.id)]
@@ -166,7 +166,7 @@ async def test_episode_list_singular_podcast_id_keeps_backward_compat_response(c
         title="Legacy done",
         audio_url="https://example.com/legacy-done.mp3",
         published_at=datetime(2024, 5, 2, tzinfo=UTC),
-        status="done",
+        status="ready",
     )
     db_session.add(done_episode)
     db_session.add(
@@ -182,7 +182,7 @@ async def test_episode_list_singular_podcast_id_keeps_backward_compat_response(c
     )
     await db_session.flush()
 
-    resp = await client.get(f"/api/episodes?podcast_id={podcast.id}&status=done")
+    resp = await client.get(f"/api/episodes?podcast_id={podcast.id}&status=ready")
     assert resp.status_code == 200
     data = resp.json()
     assert [e["id"] for e in data] == [str(done_episode.id)]

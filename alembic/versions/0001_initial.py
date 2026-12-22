@@ -7,8 +7,8 @@ via the pre-Alembic ``Base.metadata.create_all()`` path and then stamped.
 For an existing deployment, run once:
     alembic stamp 0001_initial
 
-For fresh deployments, ``app/main.py`` lifespan calls ``create_all`` followed
-by ``alembic upgrade head``; the idempotent guards in 0002 make that safe.
+For fresh deployments, ``alembic upgrade head`` (also run at app startup)
+builds the whole schema starting from this baseline.
 
 Revision ID: 0001_initial
 Revises:
@@ -34,6 +34,7 @@ def upgrade() -> None:
     ``0001_initial`` after ``create_all`` while allowing a clean
     ``alembic upgrade head`` to work on an empty database.
     """
+    op.execute("CREATE EXTENSION IF NOT EXISTS vector")
     bind = op.get_bind()
     Base.metadata.create_all(bind=bind)
 

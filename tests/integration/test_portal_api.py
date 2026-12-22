@@ -221,7 +221,7 @@ async def test_portal_hides_non_ready_episodes(portal_client_scoped_to_A, seeded
         guid=f"g-{uuid.uuid4()}",
         title="failed one",
         audio_url="https://example.com/f.mp3",
-        status="failed",
+        status="error",
         error_message="secret upstream error /etc/path",
         media_type="podcast",
     )
@@ -282,7 +282,7 @@ async def test_portal_topic_episodes_exclude_non_ready(portal_client_scoped_to_A
         guid=f"g-{uuid.uuid4()}",
         title="reset one",
         audio_url="https://example.com/r.mp3",
-        status="pending",
+        status="new",
         media_type="podcast",
     )
     db_session.add(reset)

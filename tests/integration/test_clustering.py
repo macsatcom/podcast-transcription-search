@@ -143,7 +143,7 @@ async def test_run_clustering_persists_topics(db_session, monkeypatch, configure
         title="Cluster Episode",
         audio_url="https://example.com/cl.mp3",
         published_at=datetime(2024, 1, 1, tzinfo=UTC),
-        status="done",
+        status="ready",
     )
     db_session.add(episode)
     await db_session.flush()

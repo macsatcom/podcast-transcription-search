@@ -26,8 +26,12 @@ class TopicCluster(Base):
 class EpisodeTopic(Base):
     __tablename__ = "episode_topics"
 
-    topic_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("topic_clusters.id"), primary_key=True)
-    episode_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("episodes.id"), primary_key=True)
+    topic_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("topic_clusters.id", ondelete="CASCADE"), primary_key=True
+    )
+    episode_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("episodes.id", ondelete="CASCADE"), primary_key=True
+    )
     score: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
 
     topic = relationship("TopicCluster", back_populates="episode_assignments")
