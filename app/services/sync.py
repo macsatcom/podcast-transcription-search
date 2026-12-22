@@ -36,7 +36,7 @@ class SyncResult:
 
 _source_locks: defaultdict[uuid.UUID, asyncio.Lock] = defaultdict(asyncio.Lock)
 _sync_all_lock = asyncio.Lock()
-_sync_state: dict = {"running": False, "started_at": None, "results": []}
+_sync_state: dict = {"running": False, "started_at": None, "results": [], "error": None}
 
 
 async def _poll(source_type: str, source_id: uuid.UUID, adapter) -> tuple[int, int]:
@@ -123,7 +123,7 @@ async def sync_all() -> list[SyncResult]:
     if _sync_all_lock.locked():
         return list(_sync_state["results"])
     async with _sync_all_lock:
-        _sync_state.update(running=True, started_at=datetime.now(UTC).isoformat(), results=[])
+        _sync_state.update(running=True, started_at=datetime.now(UTC).isoformat(), results=[], error=None)
         try:
             async with async_session() as session:
                 sources = (
@@ -153,4 +153,9 @@ def get_sync_state() -> dict:
         "running": _sync_state["running"],
         "started_at": _sync_state["started_at"],
         "results": list(_sync_state["results"]),
+        "error": _sync_state["error"],
     }
+
+
+def record_sync_all_error(error: str) -> None:
+    _sync_state["error"] = error

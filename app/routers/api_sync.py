@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from dataclasses import asdict
 from uuid import UUID
 
@@ -10,12 +11,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models.podcast import Podcast
 from app.models.source_config import SourceConfig
-from app.services.sync import get_sync_state, sync_all, sync_source
+from app.services.sync import get_sync_state, record_sync_all_error, sync_all, sync_source
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["sync"])
 
 # Held so the background run isn't garbage-collected mid-flight.
 _sync_task: asyncio.Task | None = None
+
+
+def _on_sync_all_done(task: asyncio.Task) -> None:
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("Background sync_all failed: %s", exc, exc_info=exc)
+        record_sync_all_error(str(exc) or type(exc).__name__)
 
 
 def _iso(dt):
@@ -35,6 +47,7 @@ async def start_sync_all():
     if get_sync_state()["running"] or (_sync_task is not None and not _sync_task.done()):
         return JSONResponse({"status": "already_running"}, status_code=409)
     _sync_task = asyncio.create_task(sync_all())
+    _sync_task.add_done_callback(_on_sync_all_done)
     return JSONResponse({"status": "started"}, status_code=202)
 
 

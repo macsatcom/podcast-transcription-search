@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import random
 import uuid
 from unittest.mock import AsyncMock, patch
@@ -131,6 +132,23 @@ async def test_sync_all_conflict_when_running(client, db_session, podcast, monke
         assert spy.call_count == 1
         gate.set()
         await api_sync._sync_task
+
+
+async def test_sync_all_background_failure_is_logged_and_reported(client, caplog, monkeypatch):
+    async def boom():
+        raise RuntimeError("abs unreachable")
+
+    monkeypatch.setattr(api_sync, "sync_all", boom)
+    # alembic's fileConfig (run by the test_engine fixture) disables pre-existing loggers.
+    monkeypatch.setattr(api_sync.logger, "disabled", False)
+    with caplog.at_level(logging.ERROR, logger="app.routers.api_sync"):
+        assert (await client.post("/api/sync")).status_code == 202
+        with pytest.raises(RuntimeError):
+            await api_sync._sync_task
+        await asyncio.sleep(0)  # let the done-callback run
+    assert (await client.get("/api/sync/status")).json()["error"] == "abs unreachable"
+    assert any("abs unreachable" in r.getMessage() and r.exc_info for r in caplog.records)
+    sync._sync_state["error"] = None
 
 
 async def test_sync_status(client, db_session, podcast, failing_poll):

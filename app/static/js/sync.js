@@ -12,14 +12,18 @@ function relTime(iso) {
 
 function sourceHealth(s) {
   if (!s.consecutive_failures) return 'OK';
-  const retry = s.next_retry_at ? ' – retry ' + relTime(s.next_retry_at) : '';
+  let retry = '';
+  if (s.next_retry_at) retry = new Date(s.next_retry_at) <= Date.now() ? ' – retry pending' : ' – retry ' + relTime(s.next_retry_at);
   return 'Failing (' + s.consecutive_failures + '×)' + retry;
 }
 
 function syncAll() {
   return {
-    status: null, starting: false, error: '', _timer: null,
-    get running() { return this.starting || (this.status && this.status.running); },
+    status: null, starting: false, error: '', _timer: null, _awaitingSince: null,
+    get running() {
+      return this.starting || this._awaitingSince !== null || (this.status && this.status.running);
+    },
+    get errorText() { return this.error || (this.status && this.status.error ? 'Sync failed: ' + this.status.error : ''); },
     get summary() {
       if (!this.status) return '';
       const last = this.status.sources
@@ -30,22 +34,41 @@ function syncAll() {
       return parts.join(' · ');
     },
     async load() {
-      const r = await fetch('/api/sync/status');
-      if (r.ok) this.status = await r.json();
-      if (this.status && this.status.running) this._poll();
+      try {
+        const r = await fetch('/api/sync/status');
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        this.status = await r.json();
+      } catch (e) {
+        this.error = 'Could not load sync status.';
+        this._awaitingSince = null;
+        this._stop();
+        return false;
+      }
+      if (this._awaitingSince !== null) {
+        // After a 202 the task may not have marked itself running yet; wait until
+        // it reports a run started at/after the click, or give up after 10 s.
+        const started = this.status.started_at ? new Date(this.status.started_at).getTime() : 0;
+        if (started >= this._awaitingSince - 1000 || Date.now() - this._awaitingSince > 10000) this._awaitingSince = null;
+      }
+      return true;
     },
+    _stop() { if (this._timer) { clearInterval(this._timer); this._timer = null; } },
     _poll() {
-      if (this._timer) return;
+      if (this._timer || !this.running) return;
       this._timer = setInterval(async () => {
-        await this.load();
-        if (!this.status || !this.status.running) { clearInterval(this._timer); this._timer = null; }
+        if (!(await this.load()) || !this.running) this._stop();
       }, 2000);
+    },
+    async init() {
+      if (await this.load()) this._poll();
     },
     async start() {
       this.starting = true; this.error = '';
+      const clickedAt = Date.now();
       const r = await fetch('/api/sync', { method: 'POST' });
-      if (r.status === 409) this.error = 'Sync already in progress';
-      else if (!r.ok) this.error = 'Sync failed to start.';
+      if (r.status === 202) this._awaitingSince = clickedAt;
+      else if (r.status === 409) this.error = 'Sync already in progress';
+      else this.error = 'Sync failed to start.';
       await this.load();
       this.starting = false;
       this._poll();
