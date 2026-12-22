@@ -65,12 +65,19 @@ function syncAll() {
     async start() {
       this.starting = true; this.error = '';
       const clickedAt = Date.now();
-      const r = await fetch('/api/sync', { method: 'POST' });
-      if (r.status === 202) this._awaitingSince = clickedAt;
-      else if (r.status === 409) this.error = 'Sync already in progress';
-      else this.error = 'Sync failed to start.';
-      await this.load();
-      this.starting = false;
+      try {
+        const r = await fetch('/api/sync', { method: 'POST' });
+        if (r.status === 202) this._awaitingSince = clickedAt;
+        else if (r.status === 409) this.error = 'Sync already in progress';
+        else this.error = 'Sync failed to start.';
+      } catch (e) {
+        this.error = 'Sync failed to start: network error.';
+      }
+      try {
+        await this.load();
+      } finally {
+        this.starting = false;
+      }
       this._poll();
     },
   };
