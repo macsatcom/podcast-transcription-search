@@ -5,6 +5,8 @@ import signal
 import sys
 from uuid import UUID
 
+from app.config import settings
+
 logger = logging.getLogger(__name__)
 
 
@@ -21,7 +23,7 @@ class PortalManager:
             logger.info("Portal %s already running", portal.id)
             return
 
-        proc = await asyncio.create_subprocess_exec(
+        args = [
             sys.executable,
             "-m",
             "uvicorn",
@@ -31,6 +33,11 @@ class PortalManager:
             "0.0.0.0",
             "--port",
             str(portal.port),
+        ]
+        if settings.trust_proxy_headers:
+            args += ["--proxy-headers", "--forwarded-allow-ips", "*"]
+        proc = await asyncio.create_subprocess_exec(
+            *args,
             env={
                 **os.environ,
                 "PORTAL_ID": str(portal.id),

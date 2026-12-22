@@ -331,6 +331,7 @@ async def test_portal_login_locks_after_5_failures(portal_client_with_auth):
         assert r.status_code == 401
     r = await portal_client_with_auth.post("/login", data={"username": "guest", "password": "letmein"})
     assert r.status_code == 429
+    assert "Too many failed attempts" in r.text
 
 
 @pytest.mark.asyncio
@@ -347,6 +348,7 @@ async def test_portal_login_sets_working_session_cookie(portal_client_with_auth)
     assert r.status_code == 303
     cookie = r.headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie and "secure" not in cookie
+    assert "max-age=2592000" in cookie
     assert (await portal_client_with_auth.get("/api/insights/topics")).status_code == 200
 
 
@@ -357,3 +359,32 @@ async def test_portal_session_invalid_after_password_change(portal_client_with_a
     app = portal_client_with_auth._transport.app
     app.state.auth_password_hash = auth.hash_password("changed")
     assert (await portal_client_with_auth.get("/api/insights/topics")).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_update_portal_restarts_running_portal_on_password_change(client, monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.routers import api_portals
+
+    created = await client.post("/api/portals", json={"title": "Reload Portal", "port": 9107, "podcast_ids": []})
+    portal_id = created.json()["id"]
+    pm = MagicMock()
+    pm.is_running.return_value = True
+    pm.stop, pm.start = AsyncMock(), AsyncMock()
+    calls = []
+    pm.stop.side_effect = lambda *a: calls.append("stop")
+    pm.start.side_effect = lambda *a: calls.append("start")
+    monkeypatch.setattr(api_portals, "portal_manager", pm)
+
+    resp = await client.put(f"/api/portals/{portal_id}", json={"title": "Renamed"})
+    assert resp.status_code == 200
+    assert calls == []
+
+    resp = await client.put(
+        f"/api/portals/{portal_id}",
+        json={"auth_enabled": True, "auth_username": "guest", "auth_password": "newpass"},
+    )
+    assert resp.status_code == 200
+    assert calls == ["stop", "start"]
+    assert str(pm.start.call_args.args[0].id) == portal_id

@@ -8,12 +8,16 @@ All notable changes to this project are documented here. The format is based on
 
 ### Security
 
-- **Expiring, password-bound sessions** — login cookies now expire after 7 days,
+- **Expiring, password-bound sessions** — login cookies now expire after 30 days,
   are invalidated by a password change, and are marked `Secure` over HTTPS.
   The token format changed, so existing users are logged out once.
 - **Portal rate limits and login throttling** — portal search (60/min) and RAG
   (10/min) are rate limited per IP, and 5 failed portal logins in 15 minutes
-  lock out that IP for 15 minutes.
+  lock out that IP for 15 minutes. With
+  `TRUST_PROXY_HEADERS=true`, the client IP comes from the right-most
+  `X-Forwarded-For` entry and portals start with uvicorn `--proxy-headers`.
+- **Portals restart on auth or scope change** — editing a running portal's
+  login settings or podcasts restarts it so the change applies immediately.
 
 ## [0.19.3] - 2026-06-16
 

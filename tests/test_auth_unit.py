@@ -74,13 +74,10 @@ def test_session_invalid_after_password_change():
 
 
 def test_session_expired():
-    import time
-
     from app.auth import make_session_token, read_session_token
 
     token = make_session_token("secret", {"scope": "main"}, "hash-1")
-    time.sleep(1.1)
-    assert read_session_token("secret", token, "hash-1", max_age=0) is None
+    assert read_session_token("secret", token, "hash-1", max_age=-1) is None
 
 
 def test_session_rejects_garbage_and_legacy_tokens():

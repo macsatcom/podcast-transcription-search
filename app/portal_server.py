@@ -11,10 +11,11 @@ from fastapi.templating import Jinja2Templates
 
 from app import auth
 from app.config import settings
-from app.utils.ratelimit import SlidingWindowLimiter, client_ip, ratelimit_dependency
+from app.utils.ratelimit import LoginThrottle, SlidingWindowLimiter, client_ip, ratelimit_dependency
 
 LOGIN_MAX_FAILURES = 5
 LOGIN_WINDOW_S = 15 * 60
+LOGIN_LOCKOUT_S = 15 * 60
 SEARCH_LIMIT_PER_MIN = 60
 RAG_LIMIT_PER_MIN = 10
 
@@ -42,7 +43,7 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Portal")
     app.state.portal_id = portal_id
     templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
-    app.state.login_limiter = SlidingWindowLimiter(LOGIN_MAX_FAILURES, LOGIN_WINDOW_S)
+    app.state.login_throttle = LoginThrottle(LOGIN_MAX_FAILURES, LOGIN_WINDOW_S, LOGIN_LOCKOUT_S)
     app.state.search_limiter = SlidingWindowLimiter(SEARCH_LIMIT_PER_MIN, 60)
     app.state.rag_limiter = SlidingWindowLimiter(RAG_LIMIT_PER_MIN, 60)
 
@@ -125,13 +126,22 @@ def create_app() -> FastAPI:
         next: str = Form("/"),
     ):
         ip = client_ip(request)
-        if app.state.login_limiter.is_limited(ip):
-            return JSONResponse({"detail": "too many failed login attempts"}, status_code=429)
+        if app.state.login_throttle.is_locked(ip):
+            return templates.TemplateResponse(
+                request,
+                "login.html",
+                {
+                    "title": getattr(app.state, "portal_title", "Portal"),
+                    "next_path": _safe_next(next),
+                    "error": "Too many failed attempts. Try again in 15 minutes.",
+                },
+                status_code=429,
+            )
         expected_username = getattr(app.state, "auth_username", "")
         username_ok = hmac.compare_digest(username.encode("utf-8"), expected_username.encode("utf-8"))
         ok = auth.verify_password(password, getattr(app.state, "auth_password_hash", "")) and username_ok
         if not ok:
-            app.state.login_limiter.hit(ip)
+            app.state.login_throttle.record_failure(ip)
             return templates.TemplateResponse(
                 request,
                 "login.html",

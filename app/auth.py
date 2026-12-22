@@ -32,7 +32,7 @@ _TOKEN_SALT = "pts-auth"
 _SESSION_SALT = "pts-session"
 
 # Session lifetime for both main and portal logins.
-SESSION_MAX_AGE = 7 * 24 * 3600
+SESSION_MAX_AGE = 2_592_000  # 30 days
 
 # Settings keys (main scope).
 AUTH_MAIN_ENABLED = "auth_main_enabled"

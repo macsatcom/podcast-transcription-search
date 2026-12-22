@@ -234,7 +234,7 @@ async def test_portal_hides_non_ready_episodes(portal_client_scoped_to_A, seeded
     assert (await c.get(f"/api/episodes/{failed.id}/chunks")).status_code == 404
 
 
-@pytest_asyncio.fixture
+@pytest.fixture
 def mock_rag():
     with patch("app.routers.portal_api.ask_question", new=AsyncMock(return_value={"answer": "x"})) as ask:
         yield ask

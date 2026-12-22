@@ -160,6 +160,10 @@ async def update_portal(
         )
 
     await db.commit()
+    reload_keys = {"auth_enabled", "auth_username", "auth_password", "podcast_ids"}
+    if reload_keys & payload.keys() and portal_manager.is_running(portal.id):
+        await portal_manager.stop(portal.id)
+        await portal_manager.start(portal)
     return {"status": "updated"}
 
 
