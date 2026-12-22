@@ -1,7 +1,8 @@
 from datetime import UTC, datetime
 
+import httpx
 import pytest
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 
 from app.models.episode import Episode
 from app.models.podcast import Podcast
@@ -29,6 +30,43 @@ async def rss_source(db_session, monkeypatch):
     await db_session.execute(delete(SourceConfig).where(SourceConfig.podcast_id == pid))
     await db_session.execute(delete(Podcast).where(Podcast.id == pid))
     await db_session.commit()
+
+
+def _feed(*guids: str) -> str:
+    items = "".join(
+        f"<item><title>{g}</title><guid>{g}</guid>"
+        f'<enclosure url="https://example.com/{g}.mp3" type="audio/mpeg" length="1"/></item>'
+        for g in guids
+    )
+    return f'<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>{items}</channel></rss>'
+
+
+async def _guids(db_session, pid) -> list[str]:
+    db_session.expire_all()
+    rows = await db_session.execute(select(Episode.guid).where(Episode.podcast_id == pid))
+    return sorted(rows.scalars())
+
+
+async def test_real_feed_inserts_new_and_skips_known(db_session, rss_source, httpx_mock):
+    source_id, pid = rss_source.id, rss_source.podcast_id
+    feed = {"body": _feed("ep-1", "ep-2")}
+    httpx_mock.add_callback(lambda request: httpx.Response(200, text=feed["body"]), url=FEED_URL, is_reusable=True)
+    first = await sync.sync_source(source_id)
+    assert (first.status, first.new) == ("ok", 2)
+    assert await _guids(db_session, pid) == ["ep-1", "ep-2"]
+
+    feed["body"] = _feed("ep-1", "ep-2", "ep-3")
+    second = await sync.sync_source(source_id)
+    assert (second.status, second.new) == ("ok", 1)
+    assert await _guids(db_session, pid) == ["ep-1", "ep-2", "ep-3"]
+
+
+async def test_valid_empty_feed_is_ok(db_session, rss_source, httpx_mock):
+    httpx_mock.add_response(url=FEED_URL, text=_feed())
+    result = await sync.sync_source(rss_source.id)
+    assert (result.status, result.new) == ("ok", 0)
+    cfg = await _reload(db_session, rss_source)
+    assert cfg.consecutive_failures == 0
 
 
 async def _reload(db_session, cfg) -> SourceConfig:

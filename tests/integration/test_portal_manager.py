@@ -65,4 +65,7 @@ async def test_stop_kills_process_that_ignores_sigterm():
 
 
 async def test_stop_unknown_portal_is_noop():
-    await PortalManager().stop("missing")
+    manager = PortalManager()
+    await manager.stop("missing")
+    assert not manager.is_running("missing")
+    assert manager._processes == {}
