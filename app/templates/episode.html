@@ -28,8 +28,22 @@
     <div class="text-sm" style="line-height:1.7;" x-text="transcript.summary"></div>
   </div>
 
+  <div x-show="!loading && hasTimestamps" class="card mb-6" style="padding:12px;">
+    <h2 class="section-title mb-3" style="padding:0 8px;">Transcript</h2>
+    <template x-for="(c, i) in chunks" :key="c.chunk_index">
+      <a :href="c.start_time != null ? '?t=' + Math.floor(c.start_time) : '#'"
+         :id="'chunk-' + i"
+         class="flex gap-3 text-sm"
+         :style="'display:flex;padding:8px;border-radius:6px;color:inherit;text-decoration:none;line-height:1.7;' + (highlightedChunk === i ? 'background:var(--bg-hover, rgba(255,255,255,0.06));' : '')">
+        <span style="color:var(--accent);font-weight:600;font-variant-numeric:tabular-nums;min-width:56px;flex-shrink:0;"
+              x-text="formatTime(c.start_time)"></span>
+        <!-- x-html: highlightText() helper (escapes) --><span style="white-space:pre-wrap;" x-html="highlightChunk(c.text)"></span>
+      </a>
+    </template>
+  </div>
+
   <!-- x-html: highlightText() helper (escapes) -->
-  <div x-show="!loading && transcript && transcript.full_text" class="text-sm" style="line-height:1.8;white-space:pre-wrap;" x-html="highlightedText">
+  <div x-show="!loading && !hasTimestamps && transcript && transcript.full_text" class="text-sm" style="line-height:1.8;white-space:pre-wrap;" x-html="highlightedText">
   </div>
 
   <div x-show="!loading && episode.status === 'ready' && !transcript" class="empty-state">
@@ -53,14 +67,54 @@ function episodeView() {
     episodeId: '{{ episode_id }}',
     loading: true, processing: false,
     episode: {}, transcript: null,
+    chunks: [], highlightedChunk: -1,
 
     async loadEpisode() {
       this.loading = true;
-      const r = await fetch('/api/episodes/' + this.episodeId);
+      const [r, chunksRes] = await Promise.all([
+        fetch('/api/episodes/' + this.episodeId),
+        fetch('/api/episodes/' + this.episodeId + '/chunks'),
+      ]);
       const data = await r.json();
       this.episode = data;
       this.transcript = data.transcript || null;
+      this.chunks = chunksRes.ok ? await chunksRes.json() : [];
       this.loading = false;
+      this.$nextTick(() => this.scrollToTimestamp());
+    },
+
+    get hasTimestamps() {
+      return this.chunks.length > 0 && this.chunks.some(c => c.start_time != null);
+    },
+
+    scrollToTimestamp() {
+      const raw = new URLSearchParams(window.location.search).get('t');
+      const t = raw == null || raw.trim() === '' ? NaN : Number(raw);
+      if (!Number.isFinite(t) || t < 0 || !this.hasTimestamps) return;
+      let best = 0;
+      for (let i = 0; i < this.chunks.length; i++) {
+        if (this.chunks[i].start_time != null && this.chunks[i].start_time <= t) best = i;
+      }
+      this.highlightedChunk = best;
+      this.$nextTick(() => {
+        const el = document.getElementById('chunk-' + best);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    },
+
+    formatTime(secs) {
+      if (secs == null) return '';
+      const s = Math.floor(secs);
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const sec = s % 60;
+      const pad = (n) => String(n).padStart(2, '0');
+      return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+    },
+
+    highlightChunk(text) {
+      const q = new URLSearchParams(window.location.search).get('q');
+      return highlightText(text, q ? [q] : []);
     },
 
     get highlightedText() {

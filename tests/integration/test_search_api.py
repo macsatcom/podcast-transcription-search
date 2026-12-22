@@ -18,7 +18,7 @@ from app.models.transcript import Transcript, TranscriptChunk
 EMBED_DIM = 3072
 
 
-async def _seed_ready_episode(db_session, *, text_body: str, embedding=None):
+async def _seed_ready_episode(db_session, *, text_body: str, embedding=None, start_time=None):
     podcast = Podcast(id=uuid.uuid4(), title="Seed Podcast")
     db_session.add(podcast)
     await db_session.flush()
@@ -52,6 +52,7 @@ async def _seed_ready_episode(db_session, *, text_body: str, embedding=None):
                 transcript_id=transcript.id,
                 chunk_index=0,
                 text=text_body,
+                start_time=start_time,
                 embedding=embedding,
                 embedding_model="openai/text-embedding-3-large",
                 embedding_dim=EMBED_DIM,
@@ -91,6 +92,36 @@ async def test_semantic_search_finds_seeded_chunk(client, db_session):
     assert resp.status_code == 200
     data = resp.json()
     assert data["total"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_semantic_hit_exposes_chunk_start_time(client, db_session):
+    vector = [0.1] * EMBED_DIM
+    db_session.add(Setting(key="openrouter_api_key", value="test-key"))
+    await db_session.flush()
+    episode = await _seed_ready_episode(
+        db_session, text_body="a discussion about coffee", embedding=vector, start_time=42.5
+    )
+
+    with patch("app.services.searcher.OpenRouterClient") as mock_client_cls:
+        instance = mock_client_cls.return_value
+        instance.__aenter__ = AsyncMock(return_value=instance)
+        instance.__aexit__ = AsyncMock(return_value=None)
+        instance.embed = AsyncMock(return_value=vector)
+
+        resp = await client.get("/api/search?q=coffee&mode=semantic")
+
+    assert resp.status_code == 200
+    hit = next(r for r in resp.json()["results"] if r["episode_id"] == str(episode.id))
+    assert hit["chunks"][0]["start_time"] == 42.5
+
+
+@pytest.mark.asyncio
+async def test_admin_episode_page_accepts_t_param(client, db_session):
+    episode = await _seed_ready_episode(db_session, text_body="hello")
+    resp = await client.get(f"/episodes/{episode.id}?t=42")
+    assert resp.status_code == 200
+    assert "scrollToTimestamp" in resp.text
 
 
 @pytest.mark.asyncio
