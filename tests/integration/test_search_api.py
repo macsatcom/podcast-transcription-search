@@ -126,7 +126,7 @@ async def test_admin_episode_page_accepts_t_param(client, db_session):
 
 @pytest.mark.asyncio
 async def test_fts_snippet_is_escaped(client, db_session):
-    await _seed_ready_episode(db_session, text_body='hello <img src=x onerror=alert(1)> world')
+    await _seed_ready_episode(db_session, text_body="hello <img src=x onerror=alert(1)> world")
     await db_session.commit()
     s = (await client.get("/api/search", params={"q": "hello", "mode": "fts"})).json()["results"][0]["snippet"]
     assert "<img" not in s and "&lt;img" in s and "<mark>hello</mark>" in s
@@ -225,3 +225,52 @@ async def test_auto_mode_fuses_both_sides_as_hybrid(client, db_session):
     assert "<mark>" in hit["snippet"]
     assert hit["chunks"][0]["start_time"] == 7.0
     assert "rrf_score" in hit
+
+
+def _patch_reranker():
+    mock = AsyncMock(
+        side_effect=lambda client, model, query, items: [{**i, "rerank_score": 1.0} for i in reversed(items)]
+    )
+    return patch("app.services.hybrid.rerank", mock), mock
+
+
+@pytest.mark.asyncio
+async def test_admin_search_reranks_when_model_set(client, db_session):
+    db_session.add_all(
+        [Setting(key="openrouter_api_key", value="test-key"), Setting(key="rerank_model", value="x/flash")]
+    )
+    await db_session.flush()
+    await _seed_ready_episode(db_session, text_body="coffee beans roasting")
+    await _seed_ready_episode(db_session, text_body="coffee brewing")
+    ctx, mock = _patch_reranker()
+    with ctx:
+        r = await client.get("/api/search", params={"q": "coffee", "mode": "fts", "language": "simple"})
+    data = r.json()
+    assert data["reranked"] is True
+    assert mock.await_args.args[1] == "x/flash"
+    assert all(i["rerank_score"] == 1.0 for i in data["results"])
+
+
+@pytest.mark.asyncio
+async def test_admin_search_not_reranked_without_model(client, db_session):
+    await _seed_ready_episode(db_session, text_body="coffee beans roasting")
+    await _seed_ready_episode(db_session, text_body="coffee brewing")
+    ctx, mock = _patch_reranker()
+    with ctx:
+        r = await client.get("/api/search", params={"q": "coffee", "mode": "fts", "language": "simple"})
+    assert r.json()["reranked"] is False
+    mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_rerank_not_called_with_single_result(client, db_session):
+    db_session.add_all(
+        [Setting(key="openrouter_api_key", value="test-key"), Setting(key="rerank_model", value="x/flash")]
+    )
+    await db_session.flush()
+    await _seed_ready_episode(db_session, text_body="coffee beans roasting")
+    ctx, mock = _patch_reranker()
+    with ctx:
+        r = await client.get("/api/search", params={"q": "coffee", "mode": "fts", "language": "simple"})
+    assert r.json()["total"] == 1 and r.json()["reranked"] is False
+    mock.assert_not_called()

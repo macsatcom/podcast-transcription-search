@@ -29,6 +29,8 @@ VALID_KEYS = {
     setting_keys.NOTIFY_URL,
     setting_keys.NOTIFY_ON_READY,
     setting_keys.MONTHLY_BUDGET_USD,
+    setting_keys.RERANK_MODEL,
+    setting_keys.RERANK_PORTAL,
 }
 
 SECRET_KEYS = {k for k in VALID_KEYS if k.endswith(("_api_key", "_token", "_secret", "_password"))} | {

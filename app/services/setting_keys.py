@@ -24,3 +24,8 @@ NOTIFY_ON_READY = "notify_on_ready"
 
 # USD per UTC calendar month; empty or 0 means no cap.
 MONTHLY_BUDGET_USD = "monthly_budget_usd"
+
+# Empty means reranking is disabled.
+RERANK_MODEL = "rerank_model"
+# "true" opts the public portal search into (paid) reranking.
+RERANK_PORTAL = "rerank_portal"

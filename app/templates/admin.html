@@ -226,6 +226,18 @@
             </div>
 
             <div>
+              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Rerank Model</label>
+              <input type="text" x-model="rerankModel" class="input w-full" placeholder="google/gemini-3.8-flash" style="border-radius:6px;">
+              <p class="text-xs text-secondary" style="margin-top:4px;">
+                Optional. An OpenRouter chat model that reorders the top 30 search results, e.g. google/gemini-3.8-flash. Leave empty to disable. Each search costs one model call.
+              </p>
+              <label class="text-xs text-secondary" style="display:flex;align-items:center;gap:6px;margin-top:6px;">
+                <input type="checkbox" x-model="rerankPortal">
+                Also rerank public portal searches (paid call per visitor search)
+              </label>
+            </div>
+
+            <div>
               <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">
                 Semantic distance threshold
                 <span class="text-secondary" x-text="'(' + semanticThreshold + ')'"></span>
@@ -541,7 +553,7 @@ function portalManager() {
 
 function adminView() {
   return {
-    apiKey: '', transcriptionModel: '', summarizationModel: '', embeddingModel: '', selfHostedUrl: '',
+    apiKey: '', transcriptionModel: '', summarizationModel: '', embeddingModel: '', selfHostedUrl: '', rerankModel: '', rerankPortal: false,
     notify: { url: '', hint: '', onReady: false, busy: false, status: '', ok: false },
     absUrl: '', absApiKey: '', apiKeySet: false, apiKeyHint: '', absApiKeyHint: '', absStatus: '', absOk: false, savingAbs: false,
     saveStatus: '', modelSaveStatus: '', saving: false,
@@ -578,6 +590,8 @@ function adminView() {
       this.transcriptionModel = data.transcription_model || '';
       this.summarizationModel = data.summarization_model || '';
       this.embeddingModel = data.embedding_model || '';
+      this.rerankModel = data.rerank_model || '';
+      this.rerankPortal = data.rerank_portal === 'true';
       this._initialEmbeddingModel = this.embeddingModel;
 
       const threshold = parseFloat(data.semantic_distance_threshold);
@@ -717,6 +731,8 @@ function adminView() {
       if (this.embeddingModel) body.embedding_model = this.embeddingModel;
       if (this.selfHostedUrl) body.self_hosted_whisper_url = this.selfHostedUrl;
       body.semantic_distance_threshold = String(this.semanticThreshold);
+      body.rerank_model = this.rerankModel.trim();
+      body.rerank_portal = this.rerankPortal ? 'true' : 'false';
       const r = await fetch('/api/settings', {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},

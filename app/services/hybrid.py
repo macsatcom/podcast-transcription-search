@@ -1,11 +1,19 @@
 """Hybrid search: FTS + semantic fused with Reciprocal Rank Fusion.
 
-Query-time embeddings are not tied to an episode, so no cost ledger rows are written here.
+Query-time embeddings and rerank calls are not tied to an episode, so no cost ledger rows are written here.
 """
+
+import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.openrouter import OpenRouterClient, get_api_key
+from app.services.reranker import rerank
 from app.services.searcher import search_fts, search_semantic
+from app.services.setting_keys import RERANK_MODEL
+from app.services.settings_service import SettingsService
+
+logger = logging.getLogger(__name__)
 
 RRF_K = 60
 RERANK_CANDIDATES = 30
@@ -41,7 +49,21 @@ def rrf_fuse(fts: list[dict], semantic: list[dict], k: int = RRF_K) -> list[dict
 
 
 def _empty_response() -> dict:
-    return {"results": [], "total": 0, "threshold": None, "model": None, "candidate_count": 0}
+    return {"results": [], "total": 0, "threshold": None, "model": None, "candidate_count": 0, "reranked": False}
+
+
+async def _maybe_rerank(db: AsyncSession, query: str, fused: list[dict]) -> tuple[list[dict], bool]:
+    model = (await SettingsService(db).get_str(RERANK_MODEL)).strip()
+    if not model or len(fused) <= 1:
+        return fused, False
+    head, tail = fused[:RERANK_CANDIDATES], fused[RERANK_CANDIDATES:]
+    try:
+        async with OpenRouterClient(api_key=await get_api_key(db)) as client:
+            reranked = await rerank(client, model, query, head)
+    except Exception as exc:
+        logger.warning("Rerank unavailable, keeping fused order: %r", exc)
+        return fused, False
+    return reranked + tail, reranked is not head
 
 
 async def hybrid_search(
@@ -56,6 +78,7 @@ async def hybrid_search(
     media_type: str | None,
     limit: int,
     ready_only: bool = False,
+    allow_rerank: bool = True,
 ) -> dict:
     """podcast_ids=None means all podcasts; [] means no results."""
     if podcast_ids is not None and not podcast_ids:
@@ -75,13 +98,22 @@ async def hybrid_search(
     fts_results: list[dict] = []
     semantic_payload: dict = {"results": [], "threshold": None, "model": None, "candidate_count": 0}
     if fts_query is not None and _searchable(fts_query):
-        fts_results = await search_fts(db, fts_query, language, podcast_ids, episode_ids, media_type, pool, ready_only=ready_only)
+        fts_results = await search_fts(
+            db, fts_query, language, podcast_ids, episode_ids, media_type, pool, ready_only=ready_only
+        )
     if semantic_query is not None and _searchable(semantic_query):
-        semantic_payload = await search_semantic(db, semantic_query, podcast_ids, episode_ids, media_type, pool, ready_only=ready_only)
+        semantic_payload = await search_semantic(
+            db, semantic_query, podcast_ids, episode_ids, media_type, pool, ready_only=ready_only
+        )
 
-    results = rrf_fuse(fts_results, semantic_payload.get("results", []))[:limit]
+    fused = rrf_fuse(fts_results, semantic_payload.get("results", []))
+    reranked = False
+    if allow_rerank:
+        fused, reranked = await _maybe_rerank(db, nq or q, fused)
+    results = fused[:limit]
     return {
         "results": results,
+        "reranked": reranked,
         "total": len(results),
         "threshold": semantic_payload.get("threshold"),
         "model": semantic_payload.get("model"),

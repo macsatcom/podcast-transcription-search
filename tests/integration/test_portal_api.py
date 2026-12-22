@@ -309,3 +309,19 @@ async def test_portal_search_excludes_non_ready_episodes(client, db_session, mon
     async with await _portal_client(db_session, monkeypatch, tmp_path, []) as portal:
         r = await portal.get("/api/search", params=params)
     assert r.status_code == 200 and r.json()["results"] == []
+
+
+@pytest.mark.parametrize("portal_flag,expected", [(None, False), ("false", False), ("true", True)])
+async def test_portal_rerank_is_opt_in(portal_client_unscoped, db_session, portal_flag, expected):
+    from app.models.setting import Setting
+
+    db_session.add_all([Setting(key="openrouter_api_key", value="k"), Setting(key="rerank_model", value="x/flash")])
+    if portal_flag is not None:
+        db_session.add(Setting(key="rerank_portal", value=portal_flag))
+    await db_session.flush()
+    mock = AsyncMock(side_effect=lambda client, model, query, items: list(items))
+    with patch("app.services.hybrid.rerank", mock):
+        r = await portal_client_unscoped.get("/api/search", params={"q": "shared", "mode": "fts", "language": "simple"})
+    assert r.status_code == 200 and r.json()["total"] == 2
+    assert r.json()["reranked"] is expected
+    assert mock.called is expected

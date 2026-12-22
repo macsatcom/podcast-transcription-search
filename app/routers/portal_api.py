@@ -14,6 +14,8 @@ from app.routers.api_episodes import episode_chunks, list_episodes_query
 from app.routers.api_insights import list_topics_query, topic_episodes_query
 from app.routers.api_search import run_search
 from app.services.rag import ask_question
+from app.services.setting_keys import RERANK_PORTAL
+from app.services.settings_service import SettingsService
 
 router = APIRouter()
 
@@ -92,7 +94,20 @@ async def portal_search(
     db: AsyncSession = Depends(get_db),
 ):
     pid_list = scope_podcast_ids(portal_ids, _split(podcast_ids))
-    return await run_search(db, q, nq, mode, language, pid_list, _split(episode_ids), media_type, limit, ready_only=True)
+    allow_rerank = (await SettingsService(db).get_str(RERANK_PORTAL)).strip().lower() == "true"
+    return await run_search(
+        db,
+        q,
+        nq,
+        mode,
+        language,
+        pid_list,
+        _split(episode_ids),
+        media_type,
+        limit,
+        ready_only=True,
+        allow_rerank=allow_rerank,
+    )
 
 
 @router.get("/api/episodes")
