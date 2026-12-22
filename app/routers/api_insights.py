@@ -23,8 +23,15 @@ async def list_topics(
     podcast_ids: str | None = Query(None, description="Comma-separated podcast IDs"),
     db: AsyncSession = Depends(get_db),
 ):
-    if podcast_ids:
-        pid_list = [pid for pid in podcast_ids.split(",") if pid]
+    pid_list = [pid for pid in podcast_ids.split(",") if pid] if podcast_ids else None
+    return await list_topics_query(db, pid_list or None)
+
+
+async def list_topics_query(db: AsyncSession, pid_list: list[str] | None) -> list[dict]:
+    """pid_list=None means all podcasts; [] means no results."""
+    if pid_list is not None and not pid_list:
+        return []
+    if pid_list:
         # Inner-join: only topics with at least one episode in the requested podcasts.
         query = (
             select(
@@ -75,14 +82,22 @@ async def topic_episodes(
     podcast_ids: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
+    pid_list = podcast_ids.split(",") if podcast_ids else None
+    return await topic_episodes_query(db, topic_id, pid_list)
+
+
+async def topic_episodes_query(db: AsyncSession, topic_id: UUID, pid_list: list[str] | None) -> list[dict]:
+    """pid_list=None means all podcasts; [] means no results."""
+    if pid_list is not None and not pid_list:
+        return []
     query = (
         select(Episode, EpisodeTopic.score, Podcast.title.label("podcast_title"))
         .join(EpisodeTopic, EpisodeTopic.episode_id == Episode.id)
         .join(Podcast, Podcast.id == Episode.podcast_id)
         .where(EpisodeTopic.topic_id == topic_id)
     )
-    if podcast_ids:
-        query = query.where(Episode.podcast_id.in_(podcast_ids.split(",")))
+    if pid_list:
+        query = query.where(Episode.podcast_id.in_(pid_list))
     query = query.order_by(EpisodeTopic.score.desc()).limit(100)
 
     result = await db.execute(query)

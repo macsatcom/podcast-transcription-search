@@ -33,6 +33,7 @@ def _portal_unauthorized_response(path: str, query: str):
 def create_app() -> FastAPI:
     portal_id = uuid.UUID(os.environ["PORTAL_ID"])
     app = FastAPI(title="Portal")
+    app.state.portal_id = portal_id
     templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
     @app.on_event("startup")
@@ -49,6 +50,7 @@ def create_app() -> FastAPI:
         app.state.auth_password_hash = (portal.auth_password_hash if portal else "") or ""
         app.state.portal_title = portal.title if portal else "Portal"
         app.state.session_secret = session_secret
+        app.state.portal_podcast_ids = [str(p) for p in (portal.podcast_ids or [])] if portal else []
 
     @app.middleware("http")
     async def portal_auth_guard(request: Request, call_next):
@@ -75,17 +77,9 @@ def create_app() -> FastAPI:
     if app_static.exists():
         app.mount("/static", StaticFiles(directory=str(app_static)), name="static")
 
-    from app.routers import api_search
+    from app.routers import portal_api
 
-    app.include_router(api_search.router)
-
-    from app.routers import api_episodes
-
-    app.include_router(api_episodes.router)
-
-    from app.routers import api_insights
-
-    app.include_router(api_insights.router)
+    app.include_router(portal_api.router)
 
     portal_router = APIRouter()
 

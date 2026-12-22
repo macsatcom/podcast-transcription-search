@@ -21,6 +21,27 @@ async def search(
 ):
     pid_list = podcast_ids.split(",") if podcast_ids else None
     eid_list = episode_ids.split(",") if episode_ids else None
+    return await run_search(db, q, nq, mode, language, pid_list, eid_list, media_type, limit)
+
+
+def _empty_search_response() -> dict:
+    return {"results": [], "total": 0, "threshold": None, "model": None, "candidate_count": 0}
+
+
+async def run_search(
+    db: AsyncSession,
+    q: str,
+    nq: str,
+    mode: str,
+    language: str,
+    pid_list: list[str] | None,
+    eid_list: list[str] | None,
+    media_type: str | None,
+    limit: int,
+) -> dict:
+    """Run FTS/semantic search. pid_list=None means all podcasts; [] means no results."""
+    if pid_list is not None and not pid_list:
+        return _empty_search_response()
 
     fts_results: list[dict] = []
     semantic_payload: dict = {"results": [], "threshold": None, "model": None, "candidate_count": 0}

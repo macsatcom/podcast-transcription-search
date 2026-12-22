@@ -63,6 +63,21 @@ async def list_episodes(
             ids = [UUID(item.strip()) for item in podcast_ids.split(",") if item.strip()]
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Invalid UUID in podcast_ids") from exc
+    return await list_episodes_query(db, ids or None, podcast_id, status, media_type, limit, offset)
+
+
+async def list_episodes_query(
+    db: AsyncSession,
+    ids: list[UUID] | None,
+    podcast_id: UUID | None,
+    status: str | None,
+    media_type: str | None,
+    limit: int,
+    offset: int,
+) -> list[dict]:
+    """List episodes. ids=None means all podcasts; [] means no results."""
+    if ids is not None and not ids:
+        return []
 
     # Always join Podcast (title) and LEFT JOIN Transcript (transcript stats).
     # Consolidates the two former code paths into one consistent query shape.
@@ -154,6 +169,11 @@ async def get_episode(episode_id: UUID, db: AsyncSession = Depends(get_db)):
     episode = await db.get(Episode, episode_id)
     if not episode:
         return {"error": "not found"}
+    return await episode_detail(db, episode)
+
+
+async def episode_detail(db: AsyncSession, episode: Episode) -> dict:
+    episode_id = episode.id
     result = await db.execute(select(Transcript).where(Transcript.episode_id == episode_id))
     transcript = result.scalar_one_or_none()
     return {
@@ -180,6 +200,10 @@ async def get_episode(episode_id: UUID, db: AsyncSession = Depends(get_db)):
 
 @router.get("/{episode_id}/chunks")
 async def get_episode_chunks(episode_id: UUID, db: AsyncSession = Depends(get_db)):
+    return await episode_chunks(db, episode_id)
+
+
+async def episode_chunks(db: AsyncSession, episode_id: UUID) -> list[dict]:
     result = await db.execute(select(Transcript).where(Transcript.episode_id == episode_id))
     transcript = result.scalar_one_or_none()
     if not transcript:

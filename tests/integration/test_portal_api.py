@@ -1,0 +1,200 @@
+"""Portal app exposes only a read-only API, scoped server-side to the portal's podcasts."""
+
+import random
+import uuid
+from datetime import UTC, datetime
+from unittest.mock import AsyncMock, patch
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+
+from app.database import get_db
+from app.models.episode import Episode
+from app.models.podcast import Podcast
+from app.models.portal import Portal
+from app.models.topic import EpisodeTopic, TopicCluster
+from app.models.transcript import Transcript, TranscriptChunk
+from app.routers.portal_api import scope_podcast_ids
+
+UUID = "00000000-0000-0000-0000-000000000001"
+
+ADMIN_ROUTES = [
+    ("post", "/api/episodes/process-all-pending"),
+    ("post", "/api/episodes/process-batch"),
+    ("post", "/api/episodes/reset-truncated"),
+    ("post", f"/api/episodes/{UUID}/reset"),
+    ("post", f"/api/episodes/{UUID}/process"),
+    ("get", "/api/episodes/quality-stats"),
+    ("post", "/api/insights/clusters/refresh"),
+    ("post", "/api/insights/topics/create"),
+    ("delete", f"/api/insights/topics/{UUID}"),
+    ("get", "/api/settings"),
+]
+
+
+def test_scope_podcast_ids_rules():
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    assert scope_podcast_ids([], None) is None
+    assert scope_podcast_ids([], [a]) == [a]
+    assert scope_podcast_ids([a], None) == [a]
+    assert scope_podcast_ids([a, b], [b]) == [b]
+    assert scope_podcast_ids([a], [b]) == []
+
+
+async def _seed_podcast(db, title, text_body):
+    podcast = Podcast(id=uuid.uuid4(), title=title)
+    db.add(podcast)
+    await db.flush()
+    episode = Episode(
+        id=uuid.uuid4(),
+        podcast_id=podcast.id,
+        guid=f"g-{uuid.uuid4()}",
+        title=f"{title} episode",
+        audio_url="https://example.com/a.mp3",
+        published_at=datetime(2024, 3, 1, tzinfo=UTC),
+        status="ready",
+        media_type="podcast",
+    )
+    db.add(episode)
+    await db.flush()
+    transcript = Transcript(id=uuid.uuid4(), episode_id=episode.id, full_text=text_body, detected_language="en")
+    db.add(transcript)
+    await db.flush()
+    db.add(TranscriptChunk(id=uuid.uuid4(), transcript_id=transcript.id, chunk_index=0, text=text_body))
+    await db.flush()
+    return podcast, episode
+
+
+@pytest_asyncio.fixture
+async def seeded_A_and_B(db_session):
+    pa, ea = await _seed_podcast(db_session, "Pod A", "a shared word appears here")
+    pb, eb = await _seed_podcast(db_session, "Pod B", "another shared word appears there")
+    topic = TopicCluster(label="shared topic", source="manual")
+    db_session.add(topic)
+    await db_session.flush()
+    db_session.add_all(
+        [
+            EpisodeTopic(topic_id=topic.id, episode_id=ea.id, score=0.9),
+            EpisodeTopic(topic_id=topic.id, episode_id=eb.id, score=0.8),
+        ]
+    )
+    await db_session.flush()
+    return {"A": pa, "B": pb, "EA": ea, "EB": eb, "topic": topic}
+
+
+async def _portal_client(db_session, monkeypatch, tmp_path, podcast_ids):
+    portal = Portal(
+        id=uuid.uuid4(),
+        title="Test Portal",
+        slug=f"p-{uuid.uuid4().hex[:8]}",
+        port=random.randint(20000, 60000),
+        podcast_ids=podcast_ids,
+    )
+    db_session.add(portal)
+    await db_session.flush()
+    monkeypatch.setenv("PORTAL_ID", str(portal.id))
+    from app.config import settings
+    from app.portal_server import create_app
+
+    monkeypatch.setattr(settings, "portal_images_dir", str(tmp_path / "portal_images"))
+
+    app = create_app()
+
+    async def override_get_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = override_get_db
+    return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+@pytest_asyncio.fixture
+async def portal_client(db_session, monkeypatch, tmp_path):
+    async with await _portal_client(db_session, monkeypatch, tmp_path, []) as c:
+        yield c
+
+
+@pytest_asyncio.fixture
+async def portal_client_scoped_to_A(db_session, monkeypatch, tmp_path, seeded_A_and_B):
+    async with await _portal_client(db_session, monkeypatch, tmp_path, [str(seeded_A_and_B["A"].id)]) as c:
+        yield c
+
+
+@pytest_asyncio.fixture
+async def portal_client_unscoped(db_session, monkeypatch, tmp_path, seeded_A_and_B):
+    async with await _portal_client(db_session, monkeypatch, tmp_path, []) as c:
+        yield c
+
+
+@pytest.mark.parametrize("method,path", ADMIN_ROUTES)
+async def test_admin_routes_absent_on_portal(portal_client, method, path):
+    with patch("app.routers.api_episodes.episode_queue") as q, patch("app.routers.api_insights.run_clustering"):
+        q.enqueue = AsyncMock()
+        r = await getattr(portal_client, method)(path)
+    assert r.status_code in (404, 405, 422)
+
+
+async def test_portal_search_ignores_out_of_scope_podcast(portal_client_scoped_to_A, seeded_A_and_B):
+    r = await portal_client_scoped_to_A.get(
+        "/api/search",
+        params={"q": "shared word", "podcast_ids": str(seeded_A_and_B["B"].id), "mode": "fts", "language": "simple"},
+    )
+    assert r.status_code == 200
+    assert r.json()["results"] == []
+
+    r = await portal_client_scoped_to_A.get(
+        "/api/search", params={"q": "shared word", "mode": "fts", "language": "simple"}
+    )
+    ids = {x["episode_id"] for x in r.json()["results"]}
+    assert ids == {str(seeded_A_and_B["EA"].id)}
+
+
+async def test_portal_episode_list_scoped(portal_client_scoped_to_A, seeded_A_and_B):
+    r = await portal_client_scoped_to_A.get(
+        "/api/episodes", params={"status": "ready", "podcast_ids": str(seeded_A_and_B["B"].id)}
+    )
+    assert r.status_code == 200
+    assert r.json() == []
+    r = await portal_client_scoped_to_A.get("/api/episodes", params={"status": "ready", "limit": 500})
+    ids = {e["id"] for e in r.json()}
+    assert str(seeded_A_and_B["EA"].id) in ids
+    assert str(seeded_A_and_B["EB"].id) not in ids
+
+
+async def test_portal_episode_detail_out_of_scope_is_404(portal_client_scoped_to_A, seeded_A_and_B):
+    c = portal_client_scoped_to_A
+    assert (await c.get(f"/api/episodes/{seeded_A_and_B['EB'].id}")).status_code == 404
+    assert (await c.get(f"/api/episodes/{seeded_A_and_B['EB'].id}/chunks")).status_code == 404
+    assert (await c.get(f"/api/episodes/{seeded_A_and_B['EA'].id}")).status_code == 200
+    chunks = await c.get(f"/api/episodes/{seeded_A_and_B['EA'].id}/chunks")
+    assert chunks.status_code == 200
+    assert len(chunks.json()) == 1
+
+
+async def test_portal_topics_scoped(portal_client_scoped_to_A, seeded_A_and_B):
+    c = portal_client_scoped_to_A
+    topics = (await c.get("/api/insights/topics")).json()
+    t = next(x for x in topics if x["id"] == str(seeded_A_and_B["topic"].id))
+    assert t["episode_count"] == 1
+    eps = (await c.get(f"/api/insights/topics/{seeded_A_and_B['topic'].id}/episodes")).json()
+    assert [e["id"] for e in eps] == [str(seeded_A_and_B["EA"].id)]
+
+
+async def test_portal_rag_scoped(portal_client_scoped_to_A, seeded_A_and_B):
+    with patch("app.routers.portal_api.ask_question", new=AsyncMock(return_value={"answer": "x"})) as ask:
+        r = await portal_client_scoped_to_A.post(
+            "/api/insights/rag", json={"question": "hi", "podcast_ids": [str(seeded_A_and_B["B"].id)]}
+        )
+        assert r.status_code == 200
+        ask.assert_not_called()
+        await portal_client_scoped_to_A.post("/api/insights/rag", json={"question": "hi"})
+        assert ask.call_args.kwargs["podcast_ids"] == [str(seeded_A_and_B["A"].id)]
+
+
+async def test_empty_portal_scope_sees_everything(portal_client_unscoped, seeded_A_and_B):
+    r = await portal_client_unscoped.get(
+        "/api/search", params={"q": "shared word", "mode": "fts", "language": "simple"}
+    )
+    ids = {x["episode_id"] for x in r.json()["results"]}
+    assert {str(seeded_A_and_B["EA"].id), str(seeded_A_and_B["EB"].id)} <= ids
+    assert (await portal_client_unscoped.get(f"/api/episodes/{seeded_A_and_B['EB'].id}")).status_code == 200
