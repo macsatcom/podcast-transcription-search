@@ -1,17 +1,14 @@
 import logging
 
-from app.models.setting import Setting
 from app.services.openrouter import OpenRouterClient, get_api_key
+from app.services.setting_keys import DEFAULT_SUMMARIZATION_MODEL, SUMMARIZATION_MODEL
+from app.services.settings_service import SettingsService
 
 logger = logging.getLogger(__name__)
 
-SUMMARIZATION_MODEL_KEY = "summarization_model"
-DEFAULT_SUMMARIZATION_MODEL = "openai/gpt-4o-mini"
-
 
 async def generate_summary(session, full_text: str, language: str | None) -> tuple[str, float]:
-    setting = await session.get(Setting, SUMMARIZATION_MODEL_KEY)
-    model = setting.value if setting else DEFAULT_SUMMARIZATION_MODEL
+    model = await SettingsService(session).get_str(SUMMARIZATION_MODEL, DEFAULT_SUMMARIZATION_MODEL)
     api_key = await get_api_key(session)
 
     async with OpenRouterClient(api_key=api_key) as client:

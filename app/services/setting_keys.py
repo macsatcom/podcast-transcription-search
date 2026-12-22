@@ -1,0 +1,20 @@
+"""Setting key names and their defaults. The single place these are defined."""
+
+OPENROUTER_API_KEY = "openrouter_api_key"
+ABS_URL = "abs_url"
+ABS_API_KEY = "abs_api_key"
+
+EMBEDDING_MODEL = "embedding_model"
+DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-large"
+
+SEMANTIC_DISTANCE_THRESHOLD = "semantic_distance_threshold"
+DEFAULT_DISTANCE_THRESHOLD = 0.65  # calibrated for text-embedding-3-large query→chunk distances
+
+SUMMARIZATION_MODEL = "summarization_model"
+DEFAULT_SUMMARIZATION_MODEL = "openai/gpt-4o-mini"
+
+TRANSCRIPTION_MODEL = "transcription_model"
+DEFAULT_TRANSCRIPTION_MODEL = "openai/gpt-audio-mini"
+
+SELF_HOSTED_WHISPER_URL = "self_hosted_whisper_url"
+DEFAULT_SELF_HOSTED_WHISPER_URL = "http://192.168.1.75:9000"

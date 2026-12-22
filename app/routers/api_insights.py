@@ -8,13 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models.episode import Episode
 from app.models.podcast import Podcast
-from app.models.setting import Setting
 from app.models.topic import EpisodeTopic, TopicCluster
 from app.models.transcript import Transcript, TranscriptChunk
 from app.services.clustering import is_clustering_running, run_clustering
 from app.services.openrouter import OpenRouterClient, get_api_key
 from app.services.rag import ask_question
 from app.services.searcher import _vector_literal
+from app.services.settings_service import get_embedding_model
 
 router = APIRouter(prefix="/api/insights", tags=["insights"])
 
@@ -192,10 +192,7 @@ async def create_topic(body: dict, db: AsyncSession = Depends(get_db)):
     if not label:
         return {"error": "label is required"}
 
-    model_setting = await db.get(Setting, "embedding_model")
-    from app.services.embedder import DEFAULT_EMBEDDING_MODEL
-
-    model = model_setting.value if model_setting else DEFAULT_EMBEDDING_MODEL
+    model = await get_embedding_model(db)
     api_key = await get_api_key(db)
 
     async with OpenRouterClient(api_key=api_key) as client:

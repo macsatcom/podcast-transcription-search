@@ -26,15 +26,15 @@ import numpy as np
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.setting import Setting
 from app.services.openrouter import OpenRouterClient, get_api_key
-from app.services.searcher import (
+from app.services.searcher import _vector_literal
+from app.services.setting_keys import (
     DEFAULT_DISTANCE_THRESHOLD,
-    DEFAULT_EMBEDDING_MODEL,
-    EMBEDDING_MODEL_KEY,
-    THRESHOLD_KEY,
-    _vector_literal,
+    DEFAULT_SUMMARIZATION_MODEL,
+    SEMANTIC_DISTANCE_THRESHOLD,
+    SUMMARIZATION_MODEL,
 )
+from app.services.settings_service import SettingsService, get_embedding_model
 
 logger = logging.getLogger(__name__)
 
@@ -81,18 +81,7 @@ def _citation(chunk: dict) -> str:
 
 
 async def _get_threshold(session: AsyncSession) -> float:
-    setting = await session.get(Setting, THRESHOLD_KEY)
-    if not setting or not setting.value:
-        return DEFAULT_DISTANCE_THRESHOLD
-    try:
-        return float(setting.value)
-    except (TypeError, ValueError):
-        return DEFAULT_DISTANCE_THRESHOLD
-
-
-async def _get_model(session: AsyncSession) -> str:
-    setting = await session.get(Setting, EMBEDDING_MODEL_KEY)
-    return setting.value if setting and setting.value else DEFAULT_EMBEDDING_MODEL
+    return await SettingsService(session).get_float(SEMANTIC_DISTANCE_THRESHOLD, DEFAULT_DISTANCE_THRESHOLD)
 
 
 async def _retrieve_candidates(
@@ -265,7 +254,7 @@ async def ask_question(
     podcast_ids: list[str] | None = None,
 ) -> dict:
     threshold = await _get_threshold(session)
-    model = await _get_model(session)
+    model = await get_embedding_model(session)
     api_key = await get_api_key(session)
 
     async with OpenRouterClient(api_key=api_key) as client:
@@ -318,8 +307,7 @@ async def ask_question(
 
     user_message = _build_user_message(question, selected)
 
-    summarization_setting = await session.get(Setting, "summarization_model")
-    chat_model = summarization_setting.value if summarization_setting else "openai/gpt-4o-mini"
+    chat_model = await SettingsService(session).get_str(SUMMARIZATION_MODEL, DEFAULT_SUMMARIZATION_MODEL)
 
     async with OpenRouterClient(api_key=api_key) as client:
         result = await client._post(

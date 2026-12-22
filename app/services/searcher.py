@@ -19,16 +19,15 @@ import logging
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.setting import Setting
 from app.services.openrouter import OpenRouterClient, get_api_key
+from app.services.setting_keys import (
+    DEFAULT_DISTANCE_THRESHOLD,
+    DEFAULT_EMBEDDING_MODEL,  # noqa: F401  (re-exported for existing importers)
+    SEMANTIC_DISTANCE_THRESHOLD,
+)
+from app.services.settings_service import SettingsService, get_embedding_model
 
 logger = logging.getLogger(__name__)
-
-EMBEDDING_MODEL_KEY = "embedding_model"
-DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-large"
-
-THRESHOLD_KEY = "semantic_distance_threshold"
-DEFAULT_DISTANCE_THRESHOLD = 0.65  # calibrated for text-embedding-3-large query→chunk distances
 
 # Diversity floor: a supporting chunk in the same episode must be at least
 # this much further from the query than the episode's best chunk to be kept.
@@ -79,23 +78,7 @@ def _vector_literal(values: list[float]) -> str:
 
 
 async def _get_distance_threshold(session: AsyncSession) -> float:
-    setting = await session.get(Setting, THRESHOLD_KEY)
-    if not setting or not setting.value:
-        return DEFAULT_DISTANCE_THRESHOLD
-    try:
-        return float(setting.value)
-    except (TypeError, ValueError):
-        logger.warning(
-            "Invalid semantic_distance_threshold %r, falling back to %.2f",
-            setting.value,
-            DEFAULT_DISTANCE_THRESHOLD,
-        )
-        return DEFAULT_DISTANCE_THRESHOLD
-
-
-async def _get_embedding_model(session: AsyncSession) -> str:
-    setting = await session.get(Setting, EMBEDDING_MODEL_KEY)
-    return setting.value if setting and setting.value else DEFAULT_EMBEDDING_MODEL
+    return await SettingsService(session).get_float(SEMANTIC_DISTANCE_THRESHOLD, DEFAULT_DISTANCE_THRESHOLD)
 
 
 async def search_fts(
@@ -210,7 +193,7 @@ async def search_semantic(
         }
     """
     threshold = await _get_distance_threshold(session)
-    model = await _get_embedding_model(session)
+    model = await get_embedding_model(session)
     api_key = await get_api_key(session)
 
     async with OpenRouterClient(api_key=api_key) as client:

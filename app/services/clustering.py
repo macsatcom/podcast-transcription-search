@@ -32,11 +32,10 @@ from sqlalchemy import delete, select
 
 from app.database import async_session
 from app.models.episode import Episode
-from app.models.setting import Setting
 from app.models.topic import EpisodeTopic, TopicCluster
 from app.models.transcript import Transcript, TranscriptChunk
-from app.services.embedder import DEFAULT_EMBEDDING_MODEL
 from app.services.openrouter import OpenRouterClient, get_api_key
+from app.services.settings_service import get_embedding_model
 
 logger = logging.getLogger(__name__)
 
@@ -71,8 +70,7 @@ async def run_clustering():
 
 async def _run_clustering_locked():
     async with async_session() as session:
-        model_setting = await session.get(Setting, "embedding_model")
-        target_model = model_setting.value if model_setting else DEFAULT_EMBEDDING_MODEL
+        target_model = await get_embedding_model(session)
 
         rows = await session.execute(
             select(

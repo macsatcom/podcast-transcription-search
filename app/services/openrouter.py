@@ -1,17 +1,27 @@
+import logging
+
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 
+logger = logging.getLogger(__name__)
+_missing_key_warned = False
+
 
 async def get_api_key(session: AsyncSession | None = None) -> str:
+    global _missing_key_warned
     if session is not None:
-        from app.models.setting import Setting
+        from app.services.setting_keys import OPENROUTER_API_KEY
+        from app.services.settings_service import SettingsService
 
-        setting = await session.get(Setting, "openrouter_api_key")
-        if setting and setting.value:
-            return setting.value
-    return settings.openrouter_api_key
+        key = await SettingsService(session).get_str(OPENROUTER_API_KEY)
+    else:
+        key = settings.openrouter_api_key
+    if not key and not _missing_key_warned:
+        _missing_key_warned = True
+        logger.warning("OpenRouter API key is not set (neither env nor settings). AI features will fail.")
+    return key
 
 
 class OpenRouterClient:

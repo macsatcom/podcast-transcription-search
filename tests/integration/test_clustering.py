@@ -117,7 +117,8 @@ async def test_refresh_endpoint_reports_already_running(client, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_clustering_persists_topics(db_session, monkeypatch):
+@pytest.mark.parametrize("configured_model", [DEFAULT_EMBEDDING_MODEL, ""], ids=["explicit", "empty"])
+async def test_run_clustering_persists_topics(db_session, monkeypatch, configured_model):
     async def fake_generate_label(session, representatives):
         return "Test Topic"
 
@@ -127,9 +128,9 @@ async def test_run_clustering_persists_topics(db_session, monkeypatch):
     setting_preexisted = model_setting is not None
     previous_setting_value = model_setting.value if model_setting else None
     if model_setting is None:
-        db_session.add(Setting(key="embedding_model", value=DEFAULT_EMBEDDING_MODEL))
+        db_session.add(Setting(key="embedding_model", value=configured_model))
     else:
-        model_setting.value = DEFAULT_EMBEDDING_MODEL
+        model_setting.value = configured_model
 
     podcast = Podcast(id=uuid.uuid4(), title="Cluster Podcast")
     db_session.add(podcast)

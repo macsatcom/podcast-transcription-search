@@ -1,5 +1,3 @@
-import warnings
-
 from pydantic_settings import BaseSettings
 
 
@@ -24,6 +22,3 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
-
-if not settings.openrouter_api_key:
-    warnings.warn("OPENROUTER_API_KEY is not set. AI features will fail at runtime.", stacklevel=2)

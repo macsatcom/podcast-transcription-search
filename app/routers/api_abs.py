@@ -8,9 +8,10 @@ from app.adapters.abs import ABSSourceAdapter
 from app.database import get_db
 from app.models.episode import Episode
 from app.models.podcast import Podcast
-from app.models.setting import Setting
 from app.models.source_config import SourceConfig
 from app.services.queue_manager import episode_queue
+from app.services.setting_keys import ABS_API_KEY, ABS_URL
+from app.services.settings_service import SettingsService
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/abs", tags=["abs"])
@@ -28,10 +29,9 @@ def normalize_status(status: str | None) -> str:
 
 async def get_adapter(db: AsyncSession = Depends(get_db)):
     """FastAPI dependency: yields a configured ABSSourceAdapter and closes it after the request."""
-    abs_url_setting = await db.get(Setting, "abs_url")
-    abs_key_setting = await db.get(Setting, "abs_api_key")
-    db_url = (abs_url_setting.value if abs_url_setting else "").strip()
-    db_key = (abs_key_setting.value if abs_key_setting else "").strip()
+    svc = SettingsService(db)
+    db_url = (await svc.get_str(ABS_URL)).strip()
+    db_key = (await svc.get_str(ABS_API_KEY)).strip()
     if db_url and db_key:
         adapter = ABSSourceAdapter(abs_url=db_url, api_key=db_key)
     else:

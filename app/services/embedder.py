@@ -17,13 +17,11 @@ Targets:
 import logging
 from dataclasses import dataclass
 
-from app.models.setting import Setting
 from app.services.openrouter import OpenRouterClient, get_api_key
+from app.services.setting_keys import DEFAULT_EMBEDDING_MODEL  # noqa: F401  (re-exported for existing importers)
+from app.services.settings_service import get_embedding_model
 
 logger = logging.getLogger(__name__)
-
-EMBEDDING_MODEL_KEY = "embedding_model"
-DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-large"
 
 CHUNK_SIZE = 250
 CHUNK_OVERLAP = 40
@@ -142,8 +140,7 @@ def chunk_transcript(
 async def _resolve_model(session, override: str | None = None) -> str:
     if override:
         return override
-    setting = await session.get(Setting, EMBEDDING_MODEL_KEY)
-    return setting.value if setting and setting.value else DEFAULT_EMBEDDING_MODEL
+    return await get_embedding_model(session)
 
 
 async def embed_chunks(
