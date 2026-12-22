@@ -102,7 +102,7 @@ async def search_fts(
         "english": "ft.ts_english",
     }
     ts_col = _stored_ts_col.get(lang, f"to_tsvector('{lang}', ft.full_text)")
-    tsq = f"phraseto_tsquery('{lang}', :query)"
+    tsq = f"websearch_to_tsquery('{lang}', :query)"
 
     conditions = [f"{ts_col} @@ {tsq}"]
     params: dict = {"query": query, "limit": limit}

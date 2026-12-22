@@ -140,3 +140,33 @@ async def test_fts_snippet_strips_sentinel_chars(client, db_session):
     assert "\x02" not in s and "\x03" not in s
     assert s.count("<mark>") == s.count("</mark>") == 1
     assert "<mark>hello</mark>" in s
+
+
+@pytest.mark.asyncio
+async def test_fts_matches_words_in_any_order(client, db_session):
+    await _seed_ready_episode(db_session, text_body="Vi talte om funding til vores startup i går.")
+    r = await client.get("/api/search", params={"q": "startup funding", "mode": "fts"})
+    assert len(r.json()["results"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_fts_honours_exclusion(client, db_session):
+    await _seed_ready_episode(db_session, text_body="Opskrift på æblekage med reklame.")
+    r = await client.get("/api/search", params={"q": "æblekage -reklame", "mode": "fts"})
+    assert r.json()["results"] == []
+
+
+@pytest.mark.asyncio
+async def test_fts_danish_stemming_matches_plural(client, db_session):
+    await _seed_ready_episode(db_session, text_body="Opskrift på en god æblekage.")
+    r = await client.get("/api/search", params={"q": "æblekager", "mode": "fts"})
+    assert len(r.json()["results"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("q", ["!!", "   "])
+async def test_fts_punctuation_only_query_returns_empty(client, db_session, q):
+    await _seed_ready_episode(db_session, text_body="noget tekst")
+    r = await client.get("/api/search", params={"q": q, "mode": "fts"})
+    assert r.status_code == 200
+    assert r.json()["results"] == []
