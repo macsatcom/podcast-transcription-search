@@ -1,0 +1,8 @@
+[
+  {
+    "_comment": "Replace the placeholder entries below with 20-30 real queries: about two-thirds Danish, mixing exact-phrase, vague and conceptual searches. relevant_episode_ids must be real episode UUIDs. Entries with placeholder ids are skipped. mode: fts|semantic|auto; language: danish|english."
+  },
+  {"query": "\"klimaforandringer i landbruget\"", "mode": "fts", "language": "danish", "relevant_episode_ids": ["REPLACE-WITH-EPISODE-UUID"]},
+  {"query": "den episode om at sove dårligt", "mode": "auto", "language": "danish", "relevant_episode_ids": ["REPLACE-WITH-EPISODE-UUID"]},
+  {"query": "how startups think about pricing", "mode": "semantic", "language": "english", "relevant_episode_ids": ["REPLACE-WITH-EPISODE-UUID"]}
+]
