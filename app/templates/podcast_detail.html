@@ -416,8 +416,10 @@ function podcastDetail() {
 
     async processEpisode(ep) {
       ep.processing = true;
-      try { await fetch('/api/episodes/' + ep.id + '/process', { method: 'POST' }); }
-      catch (e) { ep.status = 'error'; ep.error_message = 'Failed to start processing'; ep.processing = false; return; }
+      try {
+        const r = await fetch('/api/episodes/' + ep.id + '/process', { method: 'POST' });
+        if (!(await alertIfFailed(r))) { ep.processing = false; return; }
+      } catch (e) { ep.status = 'error'; ep.error_message = 'Failed to start processing'; ep.processing = false; return; }
       ep.status = 'processing';
       const poll = setInterval(async () => {
         try {
@@ -434,6 +436,7 @@ function podcastDetail() {
       this.selectedById = {};
       try {
         const r = await fetch('/api/episodes/process-batch', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ids}) });
+        if (!r.ok) { this.processAllResult = await responseError(r); setTimeout(() => this.processAllResult = '', 8000); return; }
         const data = await r.json();
         this.processAllResult = 'Enqueued ' + (data.count || ids.length) + ' episode(s).';
         this.episodes = [];
@@ -447,6 +450,10 @@ function podcastDetail() {
       this.processingAll = true; this.processAllResult = '';
       try {
         const r = await fetch('/api/episodes/process-all-pending', { method: 'POST' });
+        if (!r.ok) {
+          this.processAllResult = await responseError(r);
+          this.processingAll = false; setTimeout(() => this.processAllResult = '', 8000); return;
+        }
         const data = await r.json();
         this.processAllResult = 'Enqueued ' + (data.count || 0) + ' episode(s).';
         this.episodes = [];

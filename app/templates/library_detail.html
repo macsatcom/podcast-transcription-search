@@ -210,7 +210,7 @@ function itemDetail() {
     async processEpisode(epId) {
       if (!epId) return;
       this.transcribing = true;
-      try { await fetch('/api/episodes/' + epId + '/process', { method: 'POST' }); await this.loadItem(); }
+      try { await alertIfFailed(await fetch('/api/episodes/' + epId + '/process', { method: 'POST' })); await this.loadItem(); }
       catch (e) { console.error('Failed', e); }
       this.transcribing = false;
     },
@@ -229,12 +229,12 @@ function itemDetail() {
       if (this.selectedIds.length === 0) return;
       this.transcribing = true;
       try {
-        await fetch('/api/episodes/process-batch', {
+        const r = await fetch('/api/episodes/process-batch', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({ids: this.selectedIds}),
         });
-        this.selectedIds = [];
+        if (await alertIfFailed(r)) this.selectedIds = [];
         await this.loadItem();
       } catch (e) { console.error('Failed', e); }
       this.transcribing = false;
@@ -242,7 +242,7 @@ function itemDetail() {
 
     async enqueueAllPending() {
       this.transcribing = true;
-      try { await fetch('/api/abs/items/' + this.absItemId + '/enqueue-pending', { method: 'POST' }); await this.loadItem(); }
+      try { await alertIfFailed(await fetch('/api/abs/items/' + this.absItemId + '/enqueue-pending', { method: 'POST' })); await this.loadItem(); }
       catch (e) { console.error('Failed', e); }
       this.transcribing = false;
     },

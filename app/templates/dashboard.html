@@ -212,7 +212,7 @@ function dashboard() {
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({abs_item_ids: this.selectedIds}),
       });
-      if (r.ok) { this.selectedIds = []; await this.loadItems(); }
+      if (await alertIfFailed(r)) { this.selectedIds = []; await this.loadItems(); }
       this.transcribing = false;
     },
 

@@ -119,7 +119,7 @@ function queueView() {
 
     async processAllPending() {
       this.processingAll = true;
-      try { await fetch('/api/episodes/process-all-pending', { method: 'POST' }); await this.loadQueue(); }
+      try { await alertIfFailed(await fetch('/api/episodes/process-all-pending', { method: 'POST' })); await this.loadQueue(); }
       catch (e) { console.error('Failed to enqueue', e); }
       this.processingAll = false;
     },

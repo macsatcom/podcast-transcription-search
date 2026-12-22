@@ -644,6 +644,19 @@
   </main>
 
   <script>
+    // Message for a failed response: the API's `detail` (e.g. the budget-cap 409), else the status.
+    async function responseError(r) {
+      try {
+        const detail = (await r.json()).detail;
+        if (typeof detail === 'string' && detail) return detail;
+      } catch (e) {}
+      return r.statusText || ('HTTP ' + r.status);
+    }
+    // For pages without a message area: alert on failure. Returns r.ok.
+    async function alertIfFailed(r) {
+      if (!r.ok) window.alert(await responseError(r));
+      return r.ok;
+    }
     function retryLabel(ep) {
       if (!ep || ep.status !== 'error') return '';
       if (ep.next_retry_at) {

@@ -120,7 +120,9 @@ function healthPanel() {
       this.busy = true;
       try {
         const r = await fetch('/api/episodes/' + ep.id + '/process', { method: 'POST' });
-        this.message = r.ok ? 'Queued "' + ep.title + '"' : 'Retry failed (HTTP ' + r.status + ')';
+        this.message = r.ok ? 'Queued "' + ep.title + '"' : 'Retry failed: ' + await responseError(r);
+      } catch (e) {
+        this.message = 'Retry failed: network error';
       } finally { this.busy = false; }
       await this.load();
     },
@@ -133,7 +135,9 @@ function healthPanel() {
         const r = await fetch('/api/episodes/process-batch', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }),
         });
-        this.message = r.ok ? 'Queued ' + ids.length + ' episode(s)' : 'Retry failed (HTTP ' + r.status + ')';
+        this.message = r.ok ? 'Queued ' + ids.length + ' episode(s)' : 'Retry failed: ' + await responseError(r);
+      } catch (e) {
+        this.message = 'Retry failed: network error';
       } finally { this.busy = false; }
       await this.load();
     },

@@ -132,7 +132,10 @@ function episodeView() {
 
     async process() {
       this.processing = true;
-      await fetch('/api/episodes/' + this.episodeId + '/process', { method: 'POST' });
+      try {
+        const r = await fetch('/api/episodes/' + this.episodeId + '/process', { method: 'POST' });
+        if (!(await alertIfFailed(r))) { this.processing = false; return; }
+      } catch (e) { window.alert('Could not start processing.'); this.processing = false; return; }
       this.episode.status = 'processing';
       const poll = setInterval(async () => {
         const r = await fetch('/api/episodes/' + this.episodeId);
