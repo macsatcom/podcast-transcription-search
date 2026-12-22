@@ -194,3 +194,61 @@ async def test_episode_list_rejects_invalid_podcast_ids(client):
     resp = await client.get("/api/episodes?podcast_ids=not-a-uuid")
     assert resp.status_code == 422
     assert "Invalid UUID in podcast_ids" in resp.json().get("detail", "")
+
+
+async def _seed_statuses(db_session):
+    podcast = Podcast(id=uuid.uuid4(), title="Health Podcast")
+    db_session.add(podcast)
+    await db_session.flush()
+    for i, status in enumerate(("ready", "error", "unavailable", "new", "transcribing")):
+        db_session.add(
+            Episode(
+                id=uuid.uuid4(),
+                podcast_id=podcast.id,
+                guid=f"health-{status}",
+                title=f"H-{status}",
+                audio_url=f"https://example.com/h{i}.mp3",
+                published_at=datetime(2024, 4, i + 1, tzinfo=UTC),
+                status=status,
+                error_message="download: boom" if status == "error" else None,
+            )
+        )
+    await db_session.flush()
+    return podcast
+
+
+@pytest.mark.asyncio
+async def test_episode_list_status_single_value(client, db_session):
+    podcast = await _seed_statuses(db_session)
+    resp = await client.get(f"/api/episodes?podcast_id={podcast.id}&status=error")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert [e["status"] for e in data] == ["error"]
+    assert data[0]["error_message"] == "download: boom"
+    assert data[0]["podcast_title"] == "Health Podcast"
+
+
+@pytest.mark.asyncio
+async def test_episode_list_status_comma_separated(client, db_session):
+    podcast = await _seed_statuses(db_session)
+    resp = await client.get(f"/api/episodes?podcast_id={podcast.id}&status=error,unavailable")
+    assert resp.status_code == 200
+    assert sorted(e["status"] for e in resp.json()) == ["error", "unavailable"]
+
+
+@pytest.mark.asyncio
+async def test_episode_list_status_processing_alias_in_list(client, db_session):
+    podcast = await _seed_statuses(db_session)
+    resp = await client.get(f"/api/episodes?podcast_id={podcast.id}&status=processing,error")
+    assert sorted(e["status"] for e in resp.json()) == ["error", "transcribing"]
+
+
+@pytest.mark.asyncio
+async def test_episode_list_unknown_status_matches_nothing(client, db_session):
+    """Unknown status values are not rejected; they just match no episodes."""
+    podcast = await _seed_statuses(db_session)
+    resp = await client.get(f"/api/episodes?podcast_id={podcast.id}&status=bogus")
+    assert resp.status_code == 200
+    assert resp.json() == []
+    resp = await client.get(f"/api/episodes?podcast_id={podcast.id}&status=bogus,error")
+    assert [e["status"] for e in resp.json()] == ["error"]

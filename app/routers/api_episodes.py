@@ -98,10 +98,15 @@ async def list_episodes_query(
     if podcast_id:
         query = query.where(Episode.podcast_id == podcast_id)
     if status:
-        if status == "processing":
-            query = query.where(Episode.status.in_(["downloading", "transcribing", "summarizing", "indexing"]))
-        else:
-            query = query.where(Episode.status == status)
+        # Comma-separated list; "processing" expands to the in-flight states.
+        # Unknown values are not rejected, they simply match nothing.
+        statuses: set[str] = set()
+        for s in (item.strip() for item in status.split(",")):
+            if s == "processing":
+                statuses.update(["downloading", "transcribing", "summarizing", "indexing"])
+            elif s:
+                statuses.add(s)
+        query = query.where(Episode.status.in_(statuses))
     if media_type:
         query = query.where(Episode.media_type == media_type)
     query = query.order_by(Episode.published_at.desc())

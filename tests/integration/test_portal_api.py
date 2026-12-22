@@ -232,6 +232,9 @@ async def test_portal_hides_non_ready_episodes(portal_client_scoped_to_A, seeded
     assert str(failed.id) not in {e["id"] for e in listed}
     assert (await c.get(f"/api/episodes/{failed.id}")).status_code == 404
     assert (await c.get(f"/api/episodes/{failed.id}/chunks")).status_code == 404
+    multi = (await c.get("/api/episodes", params={"status": "error,unavailable"})).json()
+    assert str(failed.id) not in {e["id"] for e in multi}
+    assert str(seeded_A_and_B["EA"].id) in {e["id"] for e in multi}  # still the ready-only list
 
 
 @pytest.fixture
