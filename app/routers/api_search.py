@@ -34,6 +34,7 @@ async def run_search(
     eid_list: list[str] | None,
     media_type: str | None,
     limit: int,
+    ready_only: bool = False,
 ) -> dict:
     """Thin wrapper kept for the portal; pid_list=None means all podcasts, [] means no results."""
     return await hybrid_search(
@@ -46,4 +47,5 @@ async def run_search(
         episode_ids=eid_list,
         media_type=media_type,
         limit=limit,
+        ready_only=ready_only,
     )

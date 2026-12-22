@@ -92,7 +92,7 @@ async def portal_search(
     db: AsyncSession = Depends(get_db),
 ):
     pid_list = scope_podcast_ids(portal_ids, _split(podcast_ids))
-    return await run_search(db, q, nq, mode, language, pid_list, _split(episode_ids), media_type, limit)
+    return await run_search(db, q, nq, mode, language, pid_list, _split(episode_ids), media_type, limit, ready_only=True)
 
 
 @router.get("/api/episodes")

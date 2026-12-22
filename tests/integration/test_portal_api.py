@@ -296,3 +296,16 @@ async def test_portal_topic_episodes_exclude_non_ready(portal_client_scoped_to_A
     await db_session.flush()
     eps = (await portal_client_scoped_to_A.get(f"/api/insights/topics/{seeded_A_and_B['topic'].id}/episodes")).json()
     assert [e["id"] for e in eps] == [str(seeded_A_and_B["EA"].id)]
+
+
+@pytest.mark.asyncio
+async def test_portal_search_excludes_non_ready_episodes(client, db_session, monkeypatch, tmp_path):
+    _, episode = await _seed_podcast(db_session, "Pod Err", "zanzibarword appears here")
+    episode.status = "error"
+    await db_session.flush()
+    params = {"q": "zanzibarword", "mode": "fts"}
+    admin = (await client.get("/api/search", params=params)).json()["results"]
+    assert [r["episode_id"] for r in admin] == [str(episode.id)]
+    async with await _portal_client(db_session, monkeypatch, tmp_path, []) as portal:
+        r = await portal.get("/api/search", params=params)
+    assert r.status_code == 200 and r.json()["results"] == []

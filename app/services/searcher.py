@@ -89,6 +89,7 @@ async def search_fts(
     episode_ids: list[str] | None = None,
     media_type: str | None = None,
     limit: int = 20,
+    ready_only: bool = False,
 ) -> list[dict]:
     lang = _safe_lang(language)
 
@@ -118,6 +119,8 @@ async def search_fts(
         params["media_type"] = media_type
 
     conditions.append("e.media_type != 'ebook'")
+    if ready_only:
+        conditions.append("e.status = 'ready'")
 
     where_clause = " AND ".join(conditions)
 
@@ -159,6 +162,7 @@ async def search_semantic(
     episode_ids: list[str] | None = None,
     media_type: str | None = None,
     limit: int = 20,
+    ready_only: bool = False,
 ) -> dict:
     """Semantic episode search.
 
@@ -222,6 +226,8 @@ async def search_semantic(
         params["media_type"] = media_type
 
     conditions.append("e.media_type != 'ebook'")
+    if ready_only:
+        conditions.append("e.status = 'ready'")
 
     where_clause = " AND ".join(conditions)
 
