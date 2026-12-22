@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -24,6 +25,10 @@ logger = logging.getLogger(__name__)
 RUNNING_STATUSES = {"downloading", "transcribing", "summarizing", "indexing"}
 STALE_TIMEOUT_MINUTES = max(STAGE_TIMEOUTS.values()) // 60 + 10
 
+# Lower runs first. Manual = every force=True user action; auto = polls, retries, recovery.
+PRIORITY_MANUAL = 0
+PRIORITY_AUTO = 10
+
 
 def is_retry_eligible(episode: Episode, now: datetime) -> bool:
     """Whether an `error` episode may be re-run automatically (bounded, transient only)."""
@@ -43,7 +48,11 @@ def _mark_interrupted(episode: Episode, notices: list[tuple]) -> None:
 
 class EpisodeQueue:
     def __init__(self):
-        self._queue: asyncio.Queue[str] = asyncio.Queue()
+        # Entries are (priority, seq, episode_id); seq keeps FIFO order within a priority.
+        self._queue: asyncio.PriorityQueue[tuple[int, int, str]] = asyncio.PriorityQueue()
+        self._seq = itertools.count()
+        # Live priority per queued id. An upgrade pushes a second entry; the older one is stale.
+        self._queued_priority: dict[str, int] = {}
         # Concurrent paid runs are bounded by the worker count.
         self._worker_count = settings.max_concurrent_processing
         self._workers: list[asyncio.Task] = []
@@ -55,13 +64,18 @@ class EpisodeQueue:
         # Ids already logged as held by the monthly budget; avoids a log line per tick.
         self._budget_held_ids: set[str] = set()
 
-    def _enqueue(self, episode_id: str):
+    def _enqueue(self, episode_id: str, priority: int) -> bool:
+        """Queue an id, or move an already-queued id ahead if `priority` is higher. True if pushed."""
         eid = str(episode_id)
-        if eid not in self._enqueued_ids:
-            self._enqueued_ids.add(eid)
-            self._queue.put_nowait(eid)
+        if eid in self._enqueued_ids and self._queued_priority.get(eid, PRIORITY_AUTO) <= priority:
+            return False
+        self._enqueued_ids.add(eid)
+        self._queued_priority[eid] = priority
+        self._queue.put_nowait((priority, next(self._seq), eid))
+        return True
 
     async def enqueue_episodes(self, episode_ids: list, force: bool = False):
+        priority = PRIORITY_MANUAL if force else PRIORITY_AUTO
         added = 0
         for eid in episode_ids:
             eid_str = str(eid)
@@ -69,9 +83,7 @@ class EpisodeQueue:
                 continue
             if force:
                 self._forced_ids.add(eid_str)
-            if eid_str not in self._enqueued_ids:
-                self._enqueued_ids.add(eid_str)
-                await self._queue.put(eid_str)
+            if self._enqueue(eid_str, priority):
                 added += 1
         if added:
             logger.info("Enqueued %d episodes for processing", added)
@@ -81,7 +93,7 @@ class EpisodeQueue:
             return
         if force:
             self._forced_ids.add(str(episode_id))
-        self._enqueue(str(episode_id))
+        self._enqueue(str(episode_id), PRIORITY_MANUAL if force else PRIORITY_AUTO)
 
     async def enqueue_all_pending(self, limit: int = 500, force: bool = False) -> int:
         async with async_session() as session:
@@ -136,11 +148,15 @@ class EpisodeQueue:
         logger.info("Queue worker %d started", worker_id)
         while self._running:
             try:
-                episode_id = await asyncio.wait_for(self._queue.get(), timeout=1.0)
+                priority, _, episode_id = await asyncio.wait_for(self._queue.get(), timeout=1.0)
             except TimeoutError:
                 continue
 
+            if episode_id not in self._enqueued_ids or self._queued_priority.get(episode_id) != priority:
+                # Superseded by a higher-priority entry for the same id, or already taken/cleared.
+                continue
             self._enqueued_ids.discard(episode_id)
+            self._queued_priority.pop(episode_id, None)
             forced = episode_id in self._forced_ids
             self._forced_ids.discard(episode_id)
             if episode_id in self._currently_processing:
@@ -278,13 +294,14 @@ class EpisodeQueue:
             except asyncio.QueueEmpty:
                 break
         self._enqueued_ids.clear()
+        self._queued_priority.clear()
         self._forced_ids.clear()
         logger.info("Queue cleared — all items removed")
 
     def status(self) -> dict:
         return {
             "running_count": len(self._currently_processing),
-            "queue_size": self._queue.qsize(),
+            "queue_size": len(self._enqueued_ids),
             "workers": self._worker_count,
             "currently_processing": [
                 {"episode_id": eid, "title": title} for eid, title in self._currently_processing.items()

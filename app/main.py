@@ -63,6 +63,7 @@ async def _run_alembic_upgrade() -> None:
     await asyncio.to_thread(_do_upgrade)
 
 
+# Single process only: scheduler and queue are in-memory (run one worker, not several).
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     os.makedirs(settings.portal_images_dir, exist_ok=True)

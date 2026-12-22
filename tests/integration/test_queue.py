@@ -189,8 +189,10 @@ async def test_duplicate_enqueue_after_error_does_not_rerun(db_session, podcast,
     q = EpisodeQueue()
     q._worker_count = 1
     # Simulate a sync_due tick re-enqueueing the id while the first run is in flight.
-    q._queue.put_nowait(str(ep.id))
-    q._queue.put_nowait(str(ep.id))
+    q._queue.put_nowait((10, 0, str(ep.id)))
+    q._queue.put_nowait((10, 1, str(ep.id)))
+    q._enqueued_ids.add(str(ep.id))
+    q._queued_priority[str(ep.id)] = 10
     await q.start()
     try:
         await _drain(q)
@@ -331,3 +333,42 @@ async def test_pipeline_bulk_inserts_more_chunks_than_one_statement_allows(db_se
         )
     ).one()
     assert (count, dims, models) == (n_chunks, 3072, 1)
+
+
+async def test_manual_enqueue_jumps_bulk():
+    q = _idle_queue()
+    await q.enqueue_episodes([f"bulk-{i}" for i in range(5)])
+    q.enqueue_episode("manual", force=True)
+    assert q._queue.get_nowait()[2] == "manual"
+
+
+async def test_fifo_within_priority():
+    q = _idle_queue()
+    await q.enqueue_episodes(["a", "b", "c"])
+    await q.enqueue_episodes(["x", "y"], force=True)
+    order = [q._queue.get_nowait()[2] for _ in range(5)]
+    assert order == ["x", "y", "a", "b", "c"]
+
+
+async def test_upgrade_queued_auto_to_manual_runs_once_early(db_session, podcast, monkeypatch):
+    bulk = [await _add_episode(db_session, podcast, f"up-bulk-{i}") for i in range(3)]
+    target = await _add_episode(db_session, podcast, "up-target")
+    ran: list[str] = []
+
+    async def fake_process(episode_id):
+        ran.append(episode_id)
+
+    monkeypatch.setattr(queue_manager, "process_episode", fake_process)
+    q = EpisodeQueue()
+    q._worker_count = 1
+    await q.enqueue_episodes([str(e.id) for e in bulk] + [str(target.id)])
+    await q.enqueue_episodes([str(target.id)], force=True)
+    assert q.status()["queue_size"] == 4
+    await q.start()
+    try:
+        await _drain(q)
+    finally:
+        await q.stop()
+    assert ran[0] == str(target.id)
+    assert ran.count(str(target.id)) == 1
+    assert len(ran) == 4
