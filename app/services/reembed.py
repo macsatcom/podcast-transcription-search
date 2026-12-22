@@ -64,6 +64,9 @@ PROGRESS_KEY = "reembed_progress"
 TARGET_KEY = "reembed_target_model"
 STARTED_AT_KEY = "reembed_started_at"
 RUN_STARTED_AT_KEY = "reembed_run_started_at"
+# The (model, dims, recipe) the admin confirmed; a paused run only auto-resumes toward it.
+CONFIRMED_KEY = "reembed_confirmed_target"
+MESSAGE_KEY = "reembed_message"
 # Rough tokens per character for the estimate.
 CHARS_PER_TOKEN = 4
 
@@ -128,7 +131,7 @@ def _parse_time(value: str | None) -> datetime | None:
 
 async def get_status() -> dict:
     """Snapshot of the current re-embed run and cutover for the UI."""
-    keys = [STATUS_KEY, PROGRESS_KEY, TARGET_KEY, STARTED_AT_KEY, RUN_STARTED_AT_KEY]
+    keys = [STATUS_KEY, PROGRESS_KEY, TARGET_KEY, STARTED_AT_KEY, RUN_STARTED_AT_KEY, MESSAGE_KEY]
     async with async_session() as session:
         rows = await session.execute(select(Setting).where(Setting.key.in_(keys)))
         kv = {row.Setting.key: row.Setting.value for row in rows.all()}
@@ -144,6 +147,9 @@ async def get_status() -> dict:
             cost_so_far = round(float(spent.scalar_one()), 6)
 
     status = kv.get(STATUS_KEY, "idle")
+    if status == "running" and not is_running():
+        # The process restarted mid-run: resumable via the start button, never automatically.
+        status = "interrupted"
     progress = kv.get(PROGRESS_KEY, "0/0")
     eta_seconds = None
     run_started = _parse_time(kv.get(RUN_STARTED_AT_KEY))
@@ -160,6 +166,8 @@ async def get_status() -> dict:
         "cost_so_far": cost_so_far,
         "previous_model": previous[0] if previous else None,
         "previous_dimensions": previous[1] if previous else None,
+        "message": kv.get(MESSAGE_KEY, ""),
+        "vacuum": cutover.vacuum_status,
     }
 
 
@@ -379,13 +387,32 @@ async def _refresh_progress(target_model: str, target_dim: int | None, total: in
         logger.exception("Re-embed: could not refresh progress")
 
 
+def _target_signature(config) -> str:
+    return f"{config.model}|{config.dimensions}|{EMBEDDING_RECIPE}"
+
+
+async def confirm_target(session) -> None:
+    """Record the target the admin just confirmed (settings save or start)."""
+    await _set_setting(session, CONFIRMED_KEY, _target_signature(await get_embedding_config(session)))
+    await _set_setting(session, MESSAGE_KEY, "")
+
+
 async def resume_if_paused() -> dict | None:
-    """Resume a budget-paused run once the cap allows (called from the sync_due tick)."""
+    """Resume a budget-paused run once the cap allows (called from the sync_due tick).
+
+    Only toward the confirmed target; an interrupted run (restart) is never auto-started."""
     async with async_session() as session:
         status = await session.get(Setting, STATUS_KEY)
         if not status or status.value != "paused" or await costs.budget_reached(session):
             return None
         config = await get_embedding_config(session)
+        confirmed = await session.get(Setting, CONFIRMED_KEY)
+        if not confirmed or confirmed.value != _target_signature(config):
+            await _set_setting(
+                session, MESSAGE_KEY, "The embedding config changed since it was confirmed: confirm with Resume."
+            )
+            await session.commit()
+            return None
     logger.info("Re-embed: budget available again, resuming")
     return await trigger_reembed(config.model)
 
@@ -410,5 +437,12 @@ async def cancel_reembed() -> dict:
     async with _lock:
         if _current_task and not _current_task.done():
             _current_task.cancel()
+            return {"cancelled": True}
+    # A paused, interrupted or failed run has no task: cancelling just ends it.
+    async with async_session() as session:
+        status = await session.get(Setting, STATUS_KEY)
+        if status and status.value in ("running", "paused", "error"):
+            status.value = "idle"
+            await session.commit()
             return {"cancelled": True}
     return {"cancelled": False}

@@ -254,9 +254,8 @@ async def search_semantic(
 
     # Query-time embeddings aren't tied to an episode, so no cost_events row.
     async with OpenRouterClient(api_key=api_key) as client:
-        embeddings = [
-            await client.embed(c.model, c.query_prefix + query, dimensions=c.request_dimensions) for c in configs
-        ]
+        embeddings = await cutover.embed_queries(client, configs, query)
+    configs = configs[: len(embeddings)]
 
     ranked: list[list[dict]] = []
     candidate_count = 0

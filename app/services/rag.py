@@ -175,6 +175,21 @@ def _normalize(v: np.ndarray) -> np.ndarray:
     return v / n if n > 0 else v
 
 
+def normalize_relevance_per_space(candidates: list[dict]) -> None:
+    """Dual-read: raw cosines of different models aren't comparable, so min-max normalise each
+    chunk's cosine to its own model's query within that model's list (into [0, 1], the same
+    scale as the redundancy term). A list whose scores are all equal gets 1.0."""
+    by_space: dict = {}
+    for c in candidates:
+        cos = float(_normalize(c["embedding"]) @ _normalize(c["query_vec"]))
+        c["rel"] = cos
+        by_space.setdefault(c["space"], []).append(c)
+    for items in by_space.values():
+        lo, hi = min(c["rel"] for c in items), max(c["rel"] for c in items)
+        for c in items:
+            c["rel"] = (c["rel"] - lo) / (hi - lo) if hi > lo else 1.0
+
+
 def _mmr_select(
     query_vec: np.ndarray,
     candidates: list[dict],
@@ -191,15 +206,12 @@ def _mmr_select(
     if not candidates:
         return []
 
-    # During a cutover candidates carry their own model's query vector ("query_vec"):
-    # relevance is measured in that space, and redundancy only between same-space chunks.
+    # During a cutover candidates carry "rel" (see normalize_relevance_per_space), and
+    # redundancy is only measured between chunks of the same space (cross-space = 0).
     q = _normalize(query_vec)
     docs = [_normalize(c["embedding"]) for c in candidates]
     spaces = [c.get("space") for c in candidates]
-    rel = [
-        float(d @ (_normalize(c["query_vec"]) if "query_vec" in c else q))
-        for d, c in zip(docs, candidates, strict=True)
-    ]
+    rel = [c["rel"] if "rel" in c else float(d @ q) for d, c in zip(docs, candidates, strict=True)]
 
     selected: list[int] = []
     selected_set: set[int] = set()
@@ -281,9 +293,8 @@ async def ask_question(
         api_key = await get_api_key(session)
         # Query-time embeddings aren't tied to an episode, so no cost_events row.
         async with OpenRouterClient(api_key=api_key) as client:
-            embeddings = [
-                await client.embed(c.model, c.query_prefix + question, dimensions=c.request_dimensions) for c in configs
-            ]
+            embeddings = await cutover.embed_queries(client, configs, question)
+        configs = configs[: len(embeddings)]
         query_embedding = embeddings[0]
 
         lists = [
@@ -300,6 +311,7 @@ async def ask_question(
                     item["query_vec"] = np.asarray(emb, dtype=np.float32)
                     item["chunk_key"] = f"{item['episode_id']}:{item['chunk_index']}"
             candidates = cutover.merge_by_rank(lists, "chunk_key")
+            normalize_relevance_per_space(candidates)
 
     if len(candidates) < MIN_CHUNKS_FOR_ANSWER:
         if not candidates:

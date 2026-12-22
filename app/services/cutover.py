@@ -14,6 +14,7 @@ A recipe-only re-embed keeps (model, dims), so old and new chunks share a
 space and no dual-read is needed.
 """
 
+import asyncio
 import logging
 
 from sqlalchemy import delete, func, select, text
@@ -35,15 +36,21 @@ logger = logging.getLogger(__name__)
 
 PREVIOUS_KEYS = (EMBEDDING_PREVIOUS_MODEL, EMBEDDING_PREVIOUS_DIMENSIONS)
 
-# Shared with migration 0013. Never drops the index while any 3072 rows remain,
-# so a final config that is itself 3072-dim keeps its index. An empty table
-# (fresh install, whose default config is 3072) keeps it too.
-DROP_LEGACY_3072_INDEX_SQL = """
+# Shared with migration 0013 and "Finish cutover". Keeps the index while any 3072
+# rows remain, when the table is empty (fresh install), or when the configured
+# dims are effectively 3072 (explicit '3072', or empty dims with the legacy
+# default model, which is also what no settings rows means).
+DROP_LEGACY_3072_INDEX_SQL = f"""
 DO $$
+DECLARE
+    dims text := (SELECT NULLIF(btrim(value), '') FROM settings WHERE key = 'embedding_dimensions');
+    model text := (SELECT NULLIF(btrim(value), '') FROM settings WHERE key = 'embedding_model');
 BEGIN
     IF EXISTS (SELECT 1 FROM transcript_chunks WHERE embedding_dim = 3072)
-       OR NOT EXISTS (SELECT 1 FROM transcript_chunks) THEN
-        RAISE NOTICE 'transcript_chunks has 3072-dim rows or no rows; keeping ix_chunks_embedding_3072';
+       OR NOT EXISTS (SELECT 1 FROM transcript_chunks)
+       OR dims = '3072'
+       OR (dims IS NULL AND COALESCE(model, '{DEFAULT_EMBEDDING_MODEL}') = '{DEFAULT_EMBEDDING_MODEL}') THEN
+        RAISE NOTICE 'ix_chunks_embedding_3072 still needed (3072 rows, empty table or 3072 config); keeping it';
     ELSE
         DROP INDEX IF EXISTS ix_chunks_embedding_3072;
     END IF;
@@ -103,6 +110,21 @@ async def dual_read_config(session: AsyncSession, current: EmbeddingConfig) -> E
     return previous_query_config(model, dims)
 
 
+async def embed_queries(client, configs: list[EmbeddingConfig], query: str) -> list[list[float]]:
+    """Embed the query per config. A failing previous-config embed only drops the dual-read."""
+    current = configs[0]
+    embeddings = [
+        await client.embed(current.model, current.query_prefix + query, dimensions=current.request_dimensions)
+    ]
+    for c in configs[1:]:
+        try:
+            embeddings.append(await client.embed(c.model, c.query_prefix + query, dimensions=c.request_dimensions))
+        except Exception as e:
+            logger.warning("Cutover: previous-model query embed failed, reading current model only: %r", e)
+            break
+    return embeddings
+
+
 def merge_by_rank(lists: list[list[dict]], key: str) -> list[dict]:
     """Merge ranked lists on `key`, keeping each item's best rank (ties: earlier list first)."""
     best: dict[str, tuple[int, int, dict]] = {}
@@ -114,12 +136,31 @@ def merge_by_rank(lists: list[list[dict]], key: str) -> list[dict]:
     return [item for _, _, item in sorted(best.values(), key=lambda t: t[:2])]
 
 
+_vacuum_task: asyncio.Task | None = None
+vacuum_status = "idle"  # idle | running | done | error
+
+
+async def _vacuum() -> None:
+    global vacuum_status
+    try:
+        autocommit = engine.execution_options(isolation_level="AUTOCOMMIT")
+        async with autocommit.connect() as conn:
+            await conn.execute(text("VACUUM ANALYZE transcript_chunks"))
+        vacuum_status = "done"
+    except Exception:
+        logger.exception("Cutover: VACUUM ANALYZE failed")
+        vacuum_status = "error"
+
+
 async def finish() -> dict:
-    """Guarded drop of the legacy 3072 index plus VACUUM ANALYZE (needs autocommit)."""
-    autocommit = engine.execution_options(isolation_level="AUTOCOMMIT")
-    async with autocommit.connect() as conn:
+    """Guarded drop of the legacy 3072 index now; VACUUM ANALYZE (autocommit) in the background."""
+    global _vacuum_task, vacuum_status
+    async with engine.connect() as conn:
         await conn.execute(text(DROP_LEGACY_3072_INDEX_SQL))
-        await conn.execute(text("VACUUM ANALYZE transcript_chunks"))
         exists = await conn.execute(text("SELECT to_regclass('ix_chunks_embedding_3072') IS NOT NULL"))
         kept = bool(exists.scalar())
-    return {"status": "finished", "legacy_3072_index": kept}
+        await conn.commit()
+    if not (_vacuum_task and not _vacuum_task.done()):
+        vacuum_status = "running"
+        _vacuum_task = asyncio.create_task(_vacuum())
+    return {"status": "finished", "legacy_3072_index": kept, "vacuum": vacuum_status}

@@ -73,8 +73,11 @@ class OpenRouterClient:
                 continue
             for item in response.json().get("data") or []:
                 if item.get("id") == model:
-                    price = (item.get("pricing") or {}).get("prompt")
-                    return float(price) if price not in (None, "") else None
+                    try:
+                        price = float((item.get("pricing") or {}).get("prompt"))
+                    except (TypeError, ValueError):
+                        return None
+                    return price if price >= 0 else None
         return None
 
     def _is_whisper_model(self, model: str) -> bool:

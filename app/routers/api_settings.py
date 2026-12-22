@@ -107,7 +107,11 @@ async def update_settings(
     await db.flush()
     after = await get_embedding_config(db)
     changed = (after.model, after.dimensions) != (before.model, before.dimensions)
+    if changed and await _cutover_in_progress():
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Finish or cancel the current cutover first")
     if changed:
+        await reembed.confirm_target(db)
         # Search keeps reading the old vectors (dual-read) until the re-embed finishes.
         await cutover.set_previous(db, before.model, before.dimensions)
     await db.commit()
@@ -117,6 +121,10 @@ async def update_settings(
     if changed:
         response["reembed"] = await reembed.trigger_reembed(after.model)
     return response
+
+
+async def _cutover_in_progress() -> bool:
+    return (await reembed.get_status())["status"] in ("running", "paused", "interrupted")
 
 
 @router.get("/auth")
@@ -196,12 +204,14 @@ async def reembed_start(db: AsyncSession = Depends(get_db)):
         return {"started": False, "reason": "already_running"}
     await costs.ensure_budget_available(db)
     config = await get_embedding_config(db)
+    await reembed.confirm_target(db)
+    await db.commit()
     return await reembed.trigger_reembed(config.model)
 
 
-@router.post("/reembed/finish")
+@router.post("/reembed/finish", status_code=202)
 async def reembed_finish(db: AsyncSession = Depends(get_db)):
-    """Drop the legacy 3072 index if no 3072 rows remain, then VACUUM ANALYZE."""
+    """Guarded drop of the legacy 3072 index; VACUUM ANALYZE runs in the background (see status)."""
     if reembed.is_running() or await reembed.count_pending_current(db) > 0:
         raise HTTPException(status_code=409, detail="Re-embedding is not finished yet.")
     if await cutover.get_previous(db) is not None:
