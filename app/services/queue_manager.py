@@ -281,6 +281,7 @@ class EpisodeQueue:
 
     def resize(self, n: int):
         """Change the worker count live. Shrinking never cancels running episodes."""
+        n = max(1, n)
         self._worker_count = n
         if self._running:
             self._spawn_workers()

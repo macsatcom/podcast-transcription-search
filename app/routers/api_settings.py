@@ -97,7 +97,7 @@ async def update_settings(
         )
     concurrency = body.get(setting_keys.MAX_CONCURRENT_PROCESSING, "").strip()
     lo, hi = setting_keys.MIN_CONCURRENT_PROCESSING, setting_keys.MAX_CONCURRENT_PROCESSING_LIMIT
-    if concurrency and not (concurrency.isdigit() and lo <= int(concurrency) <= hi):
+    if concurrency and not (concurrency.isascii() and concurrency.isdigit() and lo <= int(concurrency) <= hi):
         raise HTTPException(status_code=422, detail=f"max_concurrent_processing must be an integer from {lo} to {hi}")
     before = await get_embedding_config(db)
     workers_before = await get_max_concurrent_processing(db)

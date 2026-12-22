@@ -77,7 +77,7 @@ async def _until(cond, timeout=5.0):
 # --- settings ---
 
 
-@pytest.mark.parametrize("bad", ["0", "9", "abc", "1.5"])
+@pytest.mark.parametrize("bad", ["0", "9", "abc", "1.5", "²"])
 async def test_put_rejects_invalid_concurrency(client, clean, bad):
     resp = await client.put("/api/settings", json={KEY: bad})
     assert resp.status_code == 422
