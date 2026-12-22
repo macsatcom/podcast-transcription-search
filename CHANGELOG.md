@@ -6,6 +6,44 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Sync now and sync health** — one sync service for RSS and Audiobookshelf,
+  with Sync now buttons, sync status, error backoff and a health panel.
+- **Reliable processing queue** — the queue recovers after a restart, never
+  starts a second paid run for the same episode, and retries transient
+  failures a bounded number of times (the retry state shows in the admin).
+- **Costs and budget cap** — a cost dashboard with a monthly budget cap. Cost
+  is recorded per stage (transcribe, summarize, embed) in a ledger.
+- **Notifications** — webhook/ntfy alerts for failures and saved-search matches.
+- **Transcript export, timestamp deep links, and manual processing** —
+  transcripts can be exported, search hits link to the exact timestamp, and a
+  manually processed episode jumps the queue.
+- **Better search** — hybrid search fuses keyword and semantic results with
+  Reciprocal Rank Fusion. Optional LLM reranking is available for the admin
+  and, opt-in, for portals. Chunks are embedded with episode context.
+- **Embedding model cutover** — changing the embedding model or dimensions
+  re-embeds newest first, with a cost estimate, pause/resume and a Finish
+  cutover action. Search reads the old and new vectors until the switch is done.
+- **Saved searches with alerts** — a notification is sent when new episodes match.
+- **Search evaluation** — `scripts/eval_search.py` reports recall@k and MRR.
+  Reranking is off unless `--rerank` is passed.
+
+### Changed
+
+- **Search ordering** — in auto mode, results are ranked by RRF instead of
+  raw scores. Reranking is skipped once the monthly budget is reached.
+- **Keyword search syntax** — queries use web-search syntax: `"exact phrase"`,
+  `or`, and `-word` to exclude.
+- **Embedding dimensions** — new non-legacy embedding models default to
+  2048 dimensions. Existing 3072-dim data keeps working.
+- **Quieter logs** — httpx/httpcore INFO request logs are silenced because
+  URLs can carry secrets.
+- **Cost accounting** — monthly spend and the cap come from the per-stage
+  ledger, so failed runs still count.
+- **Faster topics and lower memory use** — clustering runs per episode with
+  PCA, and audio streams to disk.
+
 ### Security
 
 - **Expiring, password-bound sessions** — login cookies now expire after 30 days,
@@ -18,6 +56,24 @@ All notable changes to this project are documented here. The format is based on
   `X-Forwarded-For` entry and portals start with uvicorn `--proxy-headers`.
 - **Portals restart on auth or scope change** — editing a running portal's
   login settings or podcasts restarts it so the change applies immediately.
+- **Hardened content handling** — transcript text is escaped before
+  highlighting, portals expose only public fields of ready episodes, and RSS
+  fetches are protected against SSRF.
+
+### Deploy checklist
+
+1. Before migration 0008, run `SELECT DISTINCT status FROM episodes;`.
+   0008 adds a status constraint and aborts on unknown values.
+2. Check `SELECT extversion FROM pg_extension WHERE extname = 'vector';`.
+   `halfvec` indexes need pgvector 0.7 or later.
+3. Run migration 0012 in a maintenance window, because it rewrites
+   `transcript_chunks`.
+4. Behind a reverse proxy, set `TRUST_PROXY_HEADERS=true` and make sure the
+   portal ports are reachable only through the proxy.
+5. After deploying, time one topic refresh.
+6. Check these by hand: a seeded `<b>x</b><script>` transcript renders as
+   inert text, Sync now works, timestamp deep links work, and the budget-cap
+   message appears.
 
 ## [0.19.3] - 2026-06-16
 
