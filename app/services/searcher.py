@@ -19,13 +19,15 @@ import logging
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.embedder import get_embedding_config
 from app.services.openrouter import OpenRouterClient, get_api_key
 from app.services.setting_keys import (
     DEFAULT_DISTANCE_THRESHOLD,
     DEFAULT_EMBEDDING_MODEL,  # noqa: F401  (re-exported for existing importers)
+    LEGACY_EMBEDDING_DIMENSIONS,
     SEMANTIC_DISTANCE_THRESHOLD,
 )
-from app.services.settings_service import SettingsService, get_embedding_model
+from app.services.settings_service import SettingsService
 
 logger = logging.getLogger(__name__)
 
@@ -197,11 +199,17 @@ async def search_semantic(
         }
     """
     threshold = await _get_distance_threshold(session)
-    model = await get_embedding_model(session)
+    config = await get_embedding_config(session)
+    model = config.model
+    if config.dimensions != LEGACY_EMBEDDING_DIMENSIONS:
+        # The chunk column/index is still vector(3072); comparing other sizes would raise.
+        logger.warning("Semantic search skipped: %d-dim embeddings are not searchable yet", config.dimensions)
+        return {"results": [], "threshold": threshold, "model": model, "candidate_count": 0}
     api_key = await get_api_key(session)
 
+    # Query-time embeddings aren't tied to an episode, so no cost_events row.
     async with OpenRouterClient(api_key=api_key) as client:
-        query_embedding = await client.embed(model, query)
+        query_embedding = await client.embed(model, config.query_prefix + query, dimensions=config.request_dimensions)
 
     qvec = _vector_literal(query_embedding)
 

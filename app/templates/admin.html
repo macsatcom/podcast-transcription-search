@@ -226,6 +226,26 @@
             </div>
 
             <div>
+              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Embedding Dimensions</label>
+              <select x-model="embeddingDimensions" class="select w-full" style="border-radius:6px;">
+                <option value="">Default (3072 for openai/text-embedding-3-large, else 2048)</option>
+                <option value="3072">3072</option>
+                <option value="2048">2048</option>
+              </select>
+              <p class="text-xs text-secondary" style="margin-top:4px;">
+                Existing chunks keep the size they were embedded with. Setting 2048 for openai/text-embedding-3-large no longer matches existing chunks until they are re-embedded.
+              </p>
+            </div>
+
+            <div>
+              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Embedding Query Prefix</label>
+              <textarea x-model="embeddingQueryPrefix" class="input w-full" rows="2" style="border-radius:6px;"></textarea>
+              <p class="text-xs text-secondary" style="margin-top:4px;">
+                Optional. Added in front of search queries only, never transcripts. For Qwen3 embeddings, e.g.: <code>Instruct: Given a podcast search query, retrieve relevant transcript passages</code> then a new line with <code>Query: </code>
+              </p>
+            </div>
+
+            <div>
               <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Rerank Model</label>
               <input type="text" x-model="rerankModel" class="input w-full" placeholder="google/gemini-3.8-flash" style="border-radius:6px;">
               <p class="text-xs text-secondary" style="margin-top:4px;">
@@ -556,7 +576,7 @@ function portalManager() {
 
 function adminView() {
   return {
-    apiKey: '', transcriptionModel: '', summarizationModel: '', embeddingModel: '', selfHostedUrl: '', rerankModel: '', rerankPortal: false,
+    apiKey: '', transcriptionModel: '', summarizationModel: '', embeddingModel: '', embeddingDimensions: '', embeddingQueryPrefix: '', selfHostedUrl: '', rerankModel: '', rerankPortal: false,
     notify: { url: '', hint: '', onReady: false, busy: false, status: '', ok: false },
     absUrl: '', absApiKey: '', apiKeySet: false, apiKeyHint: '', absApiKeyHint: '', absStatus: '', absOk: false, savingAbs: false,
     saveStatus: '', modelSaveStatus: '', saving: false,
@@ -594,6 +614,8 @@ function adminView() {
       this.summarizationModel = data.summarization_model || '';
       this.embeddingModel = data.embedding_model || '';
       this.rerankModel = data.rerank_model || '';
+      this.embeddingDimensions = data.embedding_dimensions || '';
+      this.embeddingQueryPrefix = data.embedding_query_prefix || '';
       this.rerankPortal = data.rerank_portal === 'true';
       this._initialEmbeddingModel = this.embeddingModel;
 
@@ -735,6 +757,8 @@ function adminView() {
       if (this.selfHostedUrl) body.self_hosted_whisper_url = this.selfHostedUrl;
       body.semantic_distance_threshold = String(this.semanticThreshold);
       body.rerank_model = this.rerankModel.trim();
+      body.embedding_dimensions = this.embeddingDimensions;
+      body.embedding_query_prefix = this.embeddingQueryPrefix;
       body.rerank_portal = this.rerankPortal ? 'true' : 'false';
       const r = await fetch('/api/settings', {
         method: 'PUT',

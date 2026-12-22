@@ -29,7 +29,7 @@ class FakeClient:
     async def __aexit__(self, *exc):
         return False
 
-    async def embed(self, model, text):
+    async def embed(self, model, text, dimensions=None):
         if self.block_after is not None and len(self.calls) >= self.block_after:
             self.blocked.set()
             await asyncio.Event().wait()

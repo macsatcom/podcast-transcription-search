@@ -38,8 +38,8 @@ from app.database import async_session
 from app.models.episode import Episode
 from app.models.topic import EpisodeTopic, TopicCluster
 from app.models.transcript import Transcript, TranscriptChunk
+from app.services.embedder import get_embedding_config
 from app.services.openrouter import OpenRouterClient, get_api_key
-from app.services.settings_service import get_embedding_model
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +101,7 @@ async def run_clustering():
 
 async def _run_clustering_locked():
     async with async_session() as session:
-        target_model = await get_embedding_model(session)
+        target_model = (await get_embedding_config(session)).model
 
         # Stream only ids + embeddings and fold them into per-episode sums.
         sums: dict[uuid.UUID, np.ndarray] = {}

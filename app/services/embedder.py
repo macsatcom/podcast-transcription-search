@@ -17,14 +17,56 @@ Targets:
 import logging
 from dataclasses import dataclass
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.services.openrouter import OpenRouterClient, get_api_key
-from app.services.setting_keys import DEFAULT_EMBEDDING_MODEL  # noqa: F401  (re-exported for existing importers)
-from app.services.settings_service import get_embedding_model
+from app.services.setting_keys import (
+    DEFAULT_EMBEDDING_DIMENSIONS,
+    DEFAULT_EMBEDDING_MODEL,
+    EMBEDDING_DIMENSIONS,
+    EMBEDDING_QUERY_PREFIX,
+    LEGACY_EMBEDDING_DIMENSIONS,
+)
+from app.services.settings_service import SettingsService, get_embedding_model
 
 logger = logging.getLogger(__name__)
 
 CHUNK_SIZE = 250
 CHUNK_OVERLAP = 40
+
+# Max texts per embeddings request; keeps payloads well under provider limits.
+EMBED_BATCH_SIZE = 64
+
+
+@dataclass(frozen=True)
+class EmbeddingConfig:
+    model: str
+    dimensions: int
+    query_prefix: str
+    # Whether `dimensions` was configured explicitly (vs. the model default).
+    explicit_dimensions: bool = False
+
+    @property
+    def request_dimensions(self) -> int | None:
+        """Value for the `dimensions` request param, or None to omit it.
+
+        The legacy model's existing vectors were made without the param, so we
+        only send it for that model when an admin set it explicitly.
+        """
+        if self.model == DEFAULT_EMBEDDING_MODEL and not self.explicit_dimensions:
+            return None
+        return self.dimensions
+
+
+async def get_embedding_config(session: AsyncSession) -> EmbeddingConfig:
+    """Resolve model, dimensions and query prefix from settings."""
+    svc = SettingsService(session)
+    model = await get_embedding_model(session)
+    default_dims = LEGACY_EMBEDDING_DIMENSIONS if model == DEFAULT_EMBEDDING_MODEL else DEFAULT_EMBEDDING_DIMENSIONS
+    explicit = bool(await svc.get_str(EMBEDDING_DIMENSIONS))
+    dimensions = await svc.get_int(EMBEDDING_DIMENSIONS, default_dims)
+    prefix = await svc.get_str(EMBEDDING_QUERY_PREFIX)
+    return EmbeddingConfig(model=model, dimensions=dimensions, query_prefix=prefix, explicit_dimensions=explicit)
 
 
 @dataclass
@@ -137,32 +179,30 @@ def chunk_transcript(
     return chunk_text(full_text)
 
 
-async def _resolve_model(session, override: str | None = None) -> str:
-    if override:
-        return override
-    return await get_embedding_model(session)
-
-
 async def embed_chunks(
     session,
     chunks: list[str],
     model: str | None = None,
 ) -> tuple[str, list[list[float]], float]:
-    """Embed a list of chunk texts.
+    """Embed a list of chunk texts (documents: no query prefix).
 
     Returns ``(model_used, embeddings, cost)``. The model is read from the
     `embedding_model` Setting unless overridden, and is returned alongside
     the vectors so the caller can persist it on each chunk row — searcher
     filters by `embedding_model` to avoid cross-model space drift.
     """
-    resolved_model = await _resolve_model(session, model)
+    config = await get_embedding_config(session)
+    resolved_model = model or config.model
+    dimensions = config.request_dimensions if resolved_model == config.model else None
     api_key = await get_api_key(session)
 
+    embeddings: list[list[float]] = []
+    cost = 0.0
     async with OpenRouterClient(api_key=api_key) as client:
-        embeddings: list[list[float]] = []
-        cost = 0.0
-        for chunk in chunks:
-            embedding, chunk_cost = await client.embed_with_cost(resolved_model, chunk)
-            embeddings.append(embedding)
-            cost += chunk_cost
+        for start in range(0, len(chunks), EMBED_BATCH_SIZE):
+            vectors, batch_cost = await client.embed_batch_with_cost(
+                resolved_model, chunks[start : start + EMBED_BATCH_SIZE], dimensions
+            )
+            embeddings.extend(vectors)
+            cost += batch_cost
     return resolved_model, embeddings, cost

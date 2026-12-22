@@ -22,6 +22,7 @@ from sqlalchemy import func, select
 from app.database import async_session
 from app.models.setting import Setting
 from app.models.transcript import TranscriptChunk
+from app.services.embedder import get_embedding_config
 from app.services.openrouter import OpenRouterClient, get_api_key
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,8 @@ async def _reembed_loop(target_model: str) -> None:
             await _set_setting(session, TARGET_KEY, target_model)
             await session.commit()
             api_key = await get_api_key(session)
+            config = await get_embedding_config(session)
+            dimensions = config.request_dimensions if config.model == target_model else None
 
         if total == 0:
             async with async_session() as session:
@@ -113,7 +116,7 @@ async def _reembed_loop(target_model: str) -> None:
 
                     for chunk in batch:
                         try:
-                            embedding = await client.embed(target_model, chunk.text)
+                            embedding = await client.embed(target_model, chunk.text, dimensions=dimensions)
                         except Exception as e:
                             logger.exception("Re-embed: failed chunk %s: %s", chunk.id, e)
                             raise

@@ -31,6 +31,8 @@ VALID_KEYS = {
     setting_keys.MONTHLY_BUDGET_USD,
     setting_keys.RERANK_MODEL,
     setting_keys.RERANK_PORTAL,
+    setting_keys.EMBEDDING_DIMENSIONS,
+    setting_keys.EMBEDDING_QUERY_PREFIX,
 }
 
 SECRET_KEYS = {k for k in VALID_KEYS if k.endswith(("_api_key", "_token", "_secret", "_password"))} | {
@@ -84,6 +86,12 @@ async def update_settings(
             valid = False
         if not valid:
             raise HTTPException(status_code=422, detail="monthly_budget_usd must be a non-negative number")
+    dims = body.get(setting_keys.EMBEDDING_DIMENSIONS, "").strip()
+    if dims and dims not in {str(d) for d in setting_keys.SUPPORTED_EMBEDDING_DIMENSIONS}:
+        raise HTTPException(
+            status_code=422,
+            detail=f"embedding_dimensions must be one of {list(setting_keys.SUPPORTED_EMBEDDING_DIMENSIONS)}",
+        )
     embedding_model_changed_to: str | None = None
     for key, value in body.items():
         if key in VALID_KEYS:

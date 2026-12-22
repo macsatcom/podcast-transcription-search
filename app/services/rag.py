@@ -26,15 +26,17 @@ import numpy as np
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.embedder import get_embedding_config
 from app.services.openrouter import OpenRouterClient, get_api_key
 from app.services.searcher import _vector_literal
 from app.services.setting_keys import (
     DEFAULT_DISTANCE_THRESHOLD,
     DEFAULT_SUMMARIZATION_MODEL,
+    LEGACY_EMBEDDING_DIMENSIONS,
     SEMANTIC_DISTANCE_THRESHOLD,
     SUMMARIZATION_MODEL,
 )
-from app.services.settings_service import SettingsService, get_embedding_model
+from app.services.settings_service import SettingsService
 
 logger = logging.getLogger(__name__)
 
@@ -254,19 +256,28 @@ async def ask_question(
     podcast_ids: list[str] | None = None,
 ) -> dict:
     threshold = await _get_threshold(session)
-    model = await get_embedding_model(session)
-    api_key = await get_api_key(session)
+    config = await get_embedding_config(session)
+    model = config.model
+    if config.dimensions != LEGACY_EMBEDDING_DIMENSIONS:
+        # The chunk column is still vector(3072); comparing other sizes would raise.
+        logger.warning("RAG retrieval skipped: %d-dim embeddings are not searchable yet", config.dimensions)
+        query_embedding: list[float] = []
+        candidates: list[dict] = []
+    else:
+        api_key = await get_api_key(session)
+        # Query-time embeddings aren't tied to an episode, so no cost_events row.
+        async with OpenRouterClient(api_key=api_key) as client:
+            query_embedding = await client.embed(
+                model, config.query_prefix + question, dimensions=config.request_dimensions
+            )
 
-    async with OpenRouterClient(api_key=api_key) as client:
-        query_embedding = await client.embed(model, question)
-
-    candidates = await _retrieve_candidates(
-        session,
-        query_embedding,
-        model,
-        threshold,
-        podcast_ids,
-    )
+        candidates = await _retrieve_candidates(
+            session,
+            query_embedding,
+            model,
+            threshold,
+            podcast_ids,
+        )
 
     if len(candidates) < MIN_CHUNKS_FOR_ANSWER:
         if not candidates:

@@ -84,3 +84,20 @@ async def test_cross_origin_patch_and_delete_rejected(client, method):
         "/api/portals/00000000-0000-0000-0000-000000000001", headers={"Origin": "http://evil.example"}
     )
     assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["1536", "abc"])
+async def test_embedding_dimensions_rejects_unsupported(client, value):
+    resp = await client.put("/api/settings", json={"embedding_dimensions": value})
+    assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["2048", "3072", ""])
+async def test_embedding_dimensions_accepts_supported(client, db_session, value):
+    resp = await client.put("/api/settings", json={"embedding_dimensions": value})
+    assert resp.status_code == 200
+    row = await db_session.get(Setting, "embedding_dimensions")
+    await db_session.delete(row)
+    await db_session.commit()

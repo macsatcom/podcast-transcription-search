@@ -15,29 +15,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sqlalchemy import func, select  # noqa: E402
 
 from app.database import async_session  # noqa: E402
-from app.models.transcript import TranscriptChunk  # noqa: E402
+from app.services.embedder import get_embedding_config  # noqa: E402
 from app.services.eval_metrics import has_placeholder_ids, load_queries, mrr, recall_at_k  # noqa: E402
 from app.services.hybrid import hybrid_search  # noqa: E402
-from app.services.settings_service import get_embedding_model  # noqa: E402
 
 RESULTS_PATH = Path(__file__).resolve().parent.parent / "eval" / "results.jsonl"
-
-
-async def _embedding_dims(session, model: str) -> int | None:
-    """Most common stored embedding_dim for the active model (None if no chunks yet)."""
-    row = (
-        await session.execute(
-            select(TranscriptChunk.embedding_dim)
-            .where(TranscriptChunk.embedding_model == model)
-            .group_by(TranscriptChunk.embedding_dim)
-            .order_by(func.count().desc())
-            .limit(1)
-        )
-    ).first()
-    return row[0] if row else None
 
 
 async def main(file: str, k: int, label: str) -> int:
@@ -56,8 +40,8 @@ async def main(file: str, k: int, label: str) -> int:
     recalls: list[float] = []
     rrs: list[float] = []
     async with async_session() as session:
-        model = await get_embedding_model(session)
-        dims = await _embedding_dims(session, model)
+        config = await get_embedding_config(session)
+        model, dims = config.model, config.dimensions
         for q in runnable:
             payload = await hybrid_search(
                 session,

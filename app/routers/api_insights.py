@@ -11,10 +11,10 @@ from app.models.podcast import Podcast
 from app.models.topic import EpisodeTopic, TopicCluster
 from app.models.transcript import Transcript, TranscriptChunk
 from app.services.clustering import is_clustering_running, run_clustering
+from app.services.embedder import get_embedding_config
 from app.services.openrouter import OpenRouterClient, get_api_key
 from app.services.rag import ask_question
 from app.services.searcher import _vector_literal
-from app.services.settings_service import get_embedding_model
 
 router = APIRouter(prefix="/api/insights", tags=["insights"])
 
@@ -192,11 +192,11 @@ async def create_topic(body: dict, db: AsyncSession = Depends(get_db)):
     if not label:
         return {"error": "label is required"}
 
-    model = await get_embedding_model(db)
+    config = await get_embedding_config(db)
     api_key = await get_api_key(db)
 
     async with OpenRouterClient(api_key=api_key) as client:
-        embedding = await client.embed(model, label)
+        embedding = await client.embed(config.model, label, dimensions=config.request_dimensions)
 
     topic = TopicCluster(label=label, embedding=embedding, source="manual")
     db.add(topic)

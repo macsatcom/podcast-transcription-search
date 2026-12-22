@@ -298,22 +298,31 @@ class OpenRouterClient:
         cost = (result.get("usage") or {}).get("cost", 0) or 0
         return choices[0].get("message", {}).get("content", ""), cost
 
-    async def embed(self, model: str, text: str) -> list[float]:
-        embedding, _ = await self.embed_with_cost(model, text)
-        return embedding
+    async def embed(self, model: str, text: str, dimensions: int | None = None) -> list[float]:
+        return (await self.embed_batch(model, [text], dimensions))[0]
 
-    async def embed_with_cost(self, model: str, text: str) -> tuple[list[float], float]:
-        result = await self._post(
-            "embeddings",
-            {
-                "model": model,
-                "input": text,
-            },
-        )
-        data = result.get("data", [])
+    async def embed_with_cost(self, model: str, text: str, dimensions: int | None = None) -> tuple[list[float], float]:
+        vectors, cost = await self.embed_batch_with_cost(model, [text], dimensions)
+        return vectors[0], cost
+
+    async def embed_batch(self, model: str, texts: list[str], dimensions: int | None = None) -> list[list[float]]:
+        vectors, _ = await self.embed_batch_with_cost(model, texts, dimensions)
+        return vectors
+
+    async def embed_batch_with_cost(
+        self, model: str, texts: list[str], dimensions: int | None = None
+    ) -> tuple[list[list[float]], float]:
+        """Embed many texts in one request. ``dimensions`` is only sent when not None."""
+        payload: dict = {"model": model, "input": texts}
+        if dimensions is not None:
+            payload["dimensions"] = dimensions
+        result = await self._post("embeddings", payload)
+        # `or []` guards against an explicit null in the API response
+        data = result.get("data") or []
         if not data:
             raise ValueError("OpenRouter returned no embedding data")
-        # Use `or []` to guard against explicit null in the API response
-        # (.get(key, default) only substitutes when the key is absent, not when it is None)
+        if len(data) != len(texts):
+            raise ValueError(f"OpenRouter returned {len(data)} embeddings for {len(texts)} inputs")
+        ordered = sorted(enumerate(data), key=lambda pair: pair[1].get("index", pair[0]))
         cost = (result.get("usage") or {}).get("cost", 0) or 0
-        return data[0].get("embedding") or [], cost
+        return [item.get("embedding") or [] for _, item in ordered], cost

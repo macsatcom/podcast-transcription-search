@@ -85,3 +85,55 @@ async def test_ffmpeg_failure_raises_with_stderr_and_cleans_up(tmp_path, method)
     assert len(str(ei.value)) < 700
     assert created and not any(os.path.exists(p) for p in created)
     client._post.assert_not_called()
+
+
+def _mock_post(client, payload):
+    mock_post = patch.object(client._http, "post", new_callable=AsyncMock)
+    started = mock_post.start()
+    resp = AsyncMock()
+    resp.status_code = 200
+    resp.json = Mock(return_value=payload)
+    started.return_value = resp
+    return mock_post, started
+
+
+@pytest.mark.asyncio
+async def test_embed_batch_sends_dimensions_and_orders_by_index():
+    client = OpenRouterClient()
+    payload = {
+        "data": [{"index": 1, "embedding": [1.0]}, {"index": 0, "embedding": [0.0]}],
+        "usage": {"cost": 0.01},
+    }
+    patcher, mock_post = _mock_post(client, payload)
+    try:
+        assert await client.embed_batch("m", ["a", "b"], dimensions=2048) == [[0.0], [1.0]]
+        sent = mock_post.call_args.kwargs["json"]
+        assert sent == {"model": "m", "input": ["a", "b"], "dimensions": 2048}
+        assert await client.embed_batch_with_cost("m", ["a", "b"]) == ([[0.0], [1.0]], 0.01)
+    finally:
+        patcher.stop()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_embed_batch_length_mismatch_raises():
+    client = OpenRouterClient()
+    patcher, _ = _mock_post(client, {"data": [{"index": 0, "embedding": [0.0]}]})
+    try:
+        with pytest.raises(ValueError):
+            await client.embed_batch("m", ["a", "b"])
+    finally:
+        patcher.stop()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_embed_omits_dimensions_when_none():
+    client = OpenRouterClient()
+    patcher, mock_post = _mock_post(client, {"data": [{"index": 0, "embedding": [0.5]}]})
+    try:
+        assert await client.embed("m", "t") == [0.5]
+        assert "dimensions" not in mock_post.call_args.kwargs["json"]
+    finally:
+        patcher.stop()
+        await client.close()

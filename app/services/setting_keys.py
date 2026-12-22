@@ -7,6 +7,15 @@ ABS_API_KEY = "abs_api_key"
 EMBEDDING_MODEL = "embedding_model"
 DEFAULT_EMBEDDING_MODEL = "openai/text-embedding-3-large"
 
+# Empty means: 3072 (and no `dimensions` request param) for the legacy model, else the default.
+EMBEDDING_DIMENSIONS = "embedding_dimensions"
+DEFAULT_EMBEDDING_DIMENSIONS = 2048
+LEGACY_EMBEDDING_DIMENSIONS = 3072  # text-embedding-3-large native size; existing data
+SUPPORTED_EMBEDDING_DIMENSIONS = (LEGACY_EMBEDDING_DIMENSIONS, DEFAULT_EMBEDDING_DIMENSIONS)
+
+# Prepended to search queries only, never to documents (e.g. Qwen3 instruction prefix).
+EMBEDDING_QUERY_PREFIX = "embedding_query_prefix"
+
 SEMANTIC_DISTANCE_THRESHOLD = "semantic_distance_threshold"
 DEFAULT_DISTANCE_THRESHOLD = 0.65  # calibrated for text-embedding-3-large query→chunk distances
 
