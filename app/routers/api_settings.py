@@ -26,6 +26,21 @@ VALID_KEYS = {
     "abs_api_key",
 }
 
+SECRET_KEYS = {k for k in VALID_KEYS if k.endswith(("_api_key", "_token", "_secret", "_password"))}
+
+
+def _secret_hint(value: str) -> str:
+    return "…" + value[-4:] if len(value) >= 8 else ""
+
+
+def _is_masked_echo(value: str, stored: str | None) -> bool:
+    if not value.strip():
+        return True
+    if not stored:
+        return False
+    tail = stored[-4:]
+    return value in (_secret_hint(stored), "••••" + tail)
+
 
 class AuthUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -39,7 +54,11 @@ class AuthUpdate(BaseModel):
 async def get_settings(db: AsyncSession = Depends(get_db)):
     result = await db.execute(Setting.__table__.select().where(Setting.key.in_(VALID_KEYS)))
     rows = result.fetchall()
-    return {row.key: row.value for row in rows}
+    data: dict = {row.key: row.value for row in rows}
+    for key in SECRET_KEYS:
+        stored = data.get(key) or ""
+        data[key] = {"value": "", "is_set": bool(stored), "hint": _secret_hint(stored)}
+    return data
 
 
 @router.put("")
@@ -52,6 +71,8 @@ async def update_settings(
         if key in VALID_KEYS:
             existing = await db.get(Setting, key)
             old_value = existing.value if existing else None
+            if key in SECRET_KEYS and _is_masked_echo(value, old_value):
+                continue
             if existing:
                 existing.value = value
             else:

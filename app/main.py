@@ -1,7 +1,7 @@
 import logging
 import os
 from contextlib import asynccontextmanager
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, Request
@@ -227,6 +227,25 @@ async def main_auth_guard(request: Request, call_next):
     if request.url.query:
         next_target = f"{next_target}?{request.url.query}"
     return RedirectResponse(f"/login?{urlencode({'next': next_target})}", status_code=303)
+
+
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+@app.middleware("http")
+async def origin_check(request: Request, call_next):
+    # CSRF-lite: block cross-site browser writes to /api/*. Requests without an
+    # Origin header (curl, scripts) are allowed. Behind a reverse proxy the Host
+    # header could differ from the browser's origin; the admin app is LAN-only
+    # and not proxied, so a direct comparison is sufficient here.
+    if request.method not in _SAFE_METHODS and request.url.path.startswith("/api/"):
+        origin = request.headers.get("origin")
+        if origin is not None:
+            origin_host = urlsplit(origin).netloc.lower()
+            host = request.headers.get("host", "").lower()
+            if not origin_host or origin_host != host:
+                return JSONResponse({"detail": "cross-origin request rejected"}, status_code=403)
+    return await call_next(request)
 
 
 app.mount("/static", StaticFiles(directory="app/static"), name="static")

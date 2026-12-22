@@ -4,11 +4,11 @@ services:
     volumes:
       - ${DATA_DIR:-./data}/postgres:/var/lib/postgresql/data
     environment:
-      POSTGRES_DB: podcast_transcription_search
-      POSTGRES_USER: podcast
-      POSTGRES_PASSWORD: podcast
+      POSTGRES_DB: ${POSTGRES_DB:-podcast_transcription_search}
+      POSTGRES_USER: ${POSTGRES_USER:-podcast}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-podcast}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U podcast -d podcast_transcription_search"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       retries: 10
 
@@ -25,7 +25,7 @@ services:
       db:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql+asyncpg://podcast:podcast@db/podcast_transcription_search
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-podcast}:${POSTGRES_PASSWORD:-podcast}@db/${POSTGRES_DB:-podcast_transcription_search}
       OPENROUTER_API_KEY: "${OPENROUTER_API_KEY}"
       LOCAL_WHISPER_URL: "${LOCAL_WHISPER_URL:-http://whisper-cpu:9000}"
     healthcheck:
@@ -45,7 +45,7 @@ services:
   # Web bruger LOCAL_WHISPER_URL (default http://whisper-cpu:9000) til at forbinde
   # Ingen ports exposes — kører kun på Docker internt netværk
   whisper-cpu:
-    image: onerahmet/openai-whisper-asr-webservice:latest
+    image: onerahmet/openai-whisper-asr-webservice:v2.0.1
     profiles: ["whisper"]
     volumes:
       - ${DATA_DIR:-./data}/whisper_models:/root/.cache/whisper
@@ -62,7 +62,7 @@ services:
 
   # AMD ROCm — jjajjara/rocm-whisper-api
   whisper-rocm:
-    image: jjajjara/rocm-whisper-api:latest
+    image: jjajjara/rocm-whisper-api:1.1.0
     profiles: ["whisper-rocm"]
     volumes:
       - ${DATA_DIR:-./data}/whisper_models:/root/.cache/whisper

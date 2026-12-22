@@ -38,7 +38,7 @@
         </div>
         <div>
           <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">API Key</label>
-          <input type="password" x-model="absApiKey" class="input" placeholder="eyJ...">
+          <input type="password" x-model="absApiKey" class="input" :placeholder="absApiKeyHint ? '••••' + absApiKeyHint.slice(-4) : 'eyJ...'">
         </div>
         <div class="flex items-center gap-3">
           <button @click="saveAndTestAbs()" :disabled="savingAbs" class="btn btn-primary" x-text="savingAbs ? 'Testing...' : 'Save & Test Connection'"></button>
@@ -53,7 +53,7 @@
       <div class="flex flex-col gap-3">
         <div>
           <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">API Key</label>
-          <input type="password" x-model="apiKey" class="input" placeholder="sk-...">
+          <input type="password" x-model="apiKey" class="input" :placeholder="apiKeyHint ? '••••' + apiKeyHint.slice(-4) : 'sk-...'">
         </div>
         <div class="flex items-center gap-3">
           <button @click="saveSettings()" :disabled="saving" class="btn btn-primary" x-text="saving ? 'Saving...' : 'Save & Load Models'"></button>
@@ -394,7 +394,7 @@ function portalManager() {
 function adminView() {
   return {
     apiKey: '', transcriptionModel: '', summarizationModel: '', embeddingModel: '', selfHostedUrl: '',
-    absUrl: '', absApiKey: '', absStatus: '', absOk: false, savingAbs: false,
+    absUrl: '', absApiKey: '', apiKeySet: false, apiKeyHint: '', absApiKeyHint: '', absStatus: '', absOk: false, savingAbs: false,
     saveStatus: '', modelSaveStatus: '', saving: false,
     models: { transcription: [], chat: [], embedding: [] }, modelsLoaded: false, modelsLoading: false, loadError: '',
     semanticThreshold: 0.65,
@@ -409,12 +409,16 @@ function adminView() {
     async loadSettings() {
       const r = await fetch('/api/settings');
       const data = await r.json();
-      this.apiKey = data.openrouter_api_key || '';
+      const orKey = data.openrouter_api_key || {};
+      this.apiKey = '';
+      this.apiKeySet = !!orKey.is_set;
+      this.apiKeyHint = orKey.hint || '';
       this.selfHostedUrl = data.self_hosted_whisper_url || '';
       this.absUrl = data.abs_url || '';
-      this.absApiKey = data.abs_api_key || '';
+      this.absApiKey = '';
+      this.absApiKeyHint = (data.abs_api_key || {}).hint || '';
 
-      if (this.apiKey) {
+      if (this.apiKeySet) {
         await this.fetchModels();
         await this.$nextTick();
       }

@@ -1,0 +1,71 @@
+import pytest
+import pytest_asyncio
+
+from app.models.setting import Setting
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _reset_secret_settings(db_session):
+    for key in ("openrouter_api_key", "abs_api_key", "self_hosted_whisper_url"):
+        row = await db_session.get(Setting, key)
+        if row:
+            await db_session.delete(row)
+    await db_session.commit()
+    yield
+
+
+@pytest.mark.asyncio
+async def test_get_settings_masks_secret_keys(client, db_session):
+    db_session.add(Setting(key="openrouter_api_key", value="sk-or-secret-abcd"))
+    db_session.add(Setting(key="self_hosted_whisper_url", value="http://whisper:9000"))
+    await db_session.commit()
+
+    resp = await client.get("/api/settings")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["openrouter_api_key"] == {"value": "", "is_set": True, "hint": "…abcd"}
+    assert data["abs_api_key"] == {"value": "", "is_set": False, "hint": ""}
+    assert data["self_hosted_whisper_url"] == "http://whisper:9000"
+    assert "sk-or-secret" not in resp.text
+
+
+@pytest.mark.asyncio
+async def test_put_empty_or_hint_secret_preserves_stored_value(client, db_session):
+    db_session.add(Setting(key="abs_api_key", value="abs-secret-wxyz"))
+    await db_session.commit()
+
+    for value in ("", "…wxyz", "••••wxyz"):
+        resp = await client.put("/api/settings", json={"abs_api_key": value})
+        assert resp.status_code == 200
+
+    db_session.expire_all()
+    row = await db_session.get(Setting, "abs_api_key")
+    assert row.value == "abs-secret-wxyz"
+
+    resp = await client.put("/api/settings", json={"abs_api_key": "new-secret"})
+    assert resp.status_code == 200
+    db_session.expire_all()
+    row = await db_session.get(Setting, "abs_api_key")
+    assert row.value == "new-secret"
+
+
+@pytest.mark.asyncio
+async def test_cross_origin_post_is_rejected(client):
+    resp = await client.put(
+        "/api/settings",
+        json={"self_hosted_whisper_url": "http://evil"},
+        headers={"Origin": "http://evil.example"},
+    )
+    assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_same_origin_and_missing_origin_allowed(client):
+    resp = await client.put(
+        "/api/settings",
+        json={"self_hosted_whisper_url": "http://a"},
+        headers={"Origin": "http://test"},
+    )
+    assert resp.status_code == 200
+    resp = await client.put("/api/settings", json={"self_hosted_whisper_url": "http://b"})
+    assert resp.status_code == 200

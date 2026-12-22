@@ -14,6 +14,7 @@ from app.models.transcript import Transcript, TranscriptChunk
 from app.services.clustering import is_clustering_running, run_clustering
 from app.services.openrouter import OpenRouterClient, get_api_key
 from app.services.rag import ask_question
+from app.services.searcher import _vector_literal
 
 router = APIRouter(prefix="/api/insights", tags=["insights"])
 
@@ -200,7 +201,7 @@ async def create_topic(body: dict, db: AsyncSession = Depends(get_db)):
     db.add(topic)
     await db.flush()
 
-    embedding_str = "'[" + ",".join(str(v) for v in embedding) + "]'::vector"
+    topic_vec = _vector_literal(embedding)
     rows = await db.execute(
         select(Episode.id, func.avg(TranscriptChunk.embedding).label("avg_emb"))
         .join(Transcript, Transcript.episode_id == Episode.id)
@@ -209,7 +210,11 @@ async def create_topic(body: dict, db: AsyncSession = Depends(get_db)):
         .group_by(Episode.id)
     )
     for r in rows.all():
-        dist = await db.execute(select(text(f"1.0 - ({embedding_str} <=> :avg_vec)::float")).params(avg_vec=r.avg_emb))
+        dist = await db.execute(
+            select(text("1.0 - ((:topic_vec)::vector <=> :avg_vec)::float")).params(
+                topic_vec=topic_vec, avg_vec=r.avg_emb
+            )
+        )
         score = dist.scalar_one()
         if score and score > 0.65:
             db.add(EpisodeTopic(topic_id=topic.id, episode_id=r.id, score=round(score, 3)))
