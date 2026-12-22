@@ -72,6 +72,8 @@ class EpisodeQueue:
         self._pending_hold: set[str] = set()
         # Ids removed after a worker claimed them but before their run started; the worker drops them.
         self._cancelled: set[str] = set()
+        # Ids a worker has claimed but whose run has not started yet; removal cancels these.
+        self._claimed: set[str] = set()
 
     def _enqueue(self, episode_id: str, priority: int) -> bool:
         """Queue an id, or move an already-queued id ahead if `priority` is higher. True if pushed."""
@@ -207,6 +209,7 @@ class EpisodeQueue:
                 continue
             # Claim before the first await so no other worker can start the same id.
             self._currently_processing[episode_id] = ""
+            self._claimed.add(episode_id)
 
             try:
                 async with async_session() as session:
@@ -234,6 +237,9 @@ class EpisodeQueue:
                                 )
                         continue
                     self._budget_held_ids.clear()
+                    if episode_id in self._cancelled:
+                        # Removed while claimed: keep the hold and the retry fields untouched.
+                        continue
                     if forced:
                         episode.retry_count = 0
                         episode.next_retry_at = None
@@ -246,6 +252,7 @@ class EpisodeQueue:
                         continue
                     _ = episode.title
                     self._currently_processing[episode_id] = episode.title
+                    self._claimed.discard(episode_id)
 
                 await process_episode(episode_id)
 
@@ -254,6 +261,7 @@ class EpisodeQueue:
             finally:
                 self._currently_processing.pop(episode_id, None)
                 self._cancelled.discard(episode_id)
+                self._claimed.discard(episode_id)
 
     @staticmethod
     async def _requeued_automatically(session, episode: Episode) -> bool:
@@ -363,13 +371,13 @@ class EpisodeQueue:
     def remove(self, episode_ids: list) -> int:
         """Synchronously drop ids from the queue; their heap entries go stale and the worker skips them.
 
-        An id a worker has claimed but not yet started (title still "") is cancelled instead.
+        An id a worker has claimed but not yet started (in _claimed) is cancelled instead.
         Ids already running are left alone. Returns how many were removed.
         """
         removed = 0
         for eid in map(str, episode_ids):
             if eid in self._currently_processing:
-                if self._currently_processing[eid] == "" and eid not in self._cancelled:
+                if eid in self._claimed and eid not in self._cancelled:
                     self._cancelled.add(eid)
                     removed += 1
                 continue
@@ -389,7 +397,7 @@ class EpisodeQueue:
         slip in between; the DB hold is written afterwards.
         """
         ids = list(dict.fromkeys(str(e) for e in episode_ids))
-        claimed = {e for e, title in self._currently_processing.items() if title == ""} - self._cancelled
+        claimed = self._claimed - self._cancelled
         removable = (self._enqueued_ids - set(self._currently_processing)) | claimed
         removed_ids = [eid for eid in ids if eid in removable]
         self.remove(removed_ids)
@@ -420,7 +428,9 @@ class EpisodeQueue:
 
     async def clear(self) -> int:
         """Remove every queued id, then hold it so automatic paths don't queue it again."""
-        dropped = list(self._enqueued_ids)
+        claimed = self._claimed - self._cancelled
+        self._cancelled.update(claimed)
+        dropped = list(self._enqueued_ids | claimed)
         while not self._queue.empty():
             try:
                 self._queue.get_nowait()

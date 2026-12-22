@@ -670,3 +670,59 @@ async def test_clear_keeps_id_enqueued_during_hold_await(db_session, auto_podcas
 async def test_requeued_automatically_false_when_held(db_session, auto_podcast):
     ep = await _add_episode(db_session, auto_podcast, "held-log", queue_hold_at=datetime.now(UTC))
     assert await EpisodeQueue._requeued_automatically(db_session, ep) is False
+
+
+async def test_forced_cancel_while_claimed_keeps_hold_and_retries(db_session, podcast, monkeypatch):
+    ep = await _add_episode(
+        db_session, podcast, "rm-forced", status="error", retry_count=2, queue_hold_at=datetime.now(UTC)
+    )
+    eid, ep_id = str(ep.id), ep.id
+    ran: list[str] = []
+    parked, release = asyncio.Event(), asyncio.Event()
+
+    async def fake_process(episode_id):
+        ran.append(episode_id)
+
+    async def parked_budget(session):
+        parked.set()
+        await release.wait()
+        return False
+
+    monkeypatch.setattr(queue_manager, "process_episode", fake_process)
+    q = EpisodeQueue()
+    q._worker_count = 1
+    await q.start()
+    monkeypatch.setattr(queue_manager, "budget_reached", parked_budget)
+    try:
+        await q.enqueue_episodes([eid], force=True)
+        await asyncio.wait_for(parked.wait(), timeout=5)
+        assert await q.remove_and_hold([eid]) == (1, [])
+        release.set()
+        await _drain(q)
+    finally:
+        release.set()
+        await q.stop()
+    assert ran == []
+    db_session.expire_all()
+    ep = await db_session.get(Episode, ep_id)
+    assert ep.queue_hold_at is not None
+    assert ep.retry_count == 2
+
+
+async def test_running_episode_with_empty_title_reported_running(db_session, podcast):
+    ep = await _add_episode(db_session, podcast, "rm-empty-title")
+    q = _idle_queue()
+    q._currently_processing[str(ep.id)] = ""  # running, real title is empty; not merely claimed
+    assert await q.remove_and_hold([str(ep.id)]) == (0, [str(ep.id)])
+
+
+async def test_clear_cancels_claimed_ids(db_session, podcast):
+    ep = await _add_episode(db_session, podcast, "clr-claimed")
+    eid, ep_id = str(ep.id), ep.id
+    q = _idle_queue()
+    q._currently_processing[eid] = ""
+    q._claimed.add(eid)
+    assert await q.clear() == 1
+    assert eid in q._cancelled
+    db_session.expire_all()
+    assert (await db_session.get(Episode, ep_id)).queue_hold_at is not None
