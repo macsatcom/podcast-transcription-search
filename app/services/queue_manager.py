@@ -34,6 +34,7 @@ def _mark_interrupted(episode: Episode) -> None:
 class EpisodeQueue:
     def __init__(self):
         self._queue: asyncio.Queue[str] = asyncio.Queue()
+        # Concurrent paid runs are bounded by the worker count.
         self._worker_count = settings.max_concurrent_processing
         self._workers: list[asyncio.Task] = []
         self._running = False
@@ -52,6 +53,8 @@ class EpisodeQueue:
         added = 0
         for eid in episode_ids:
             eid_str = str(eid)
+            if eid_str in self._currently_processing:
+                continue
             if force:
                 self._forced_ids.add(eid_str)
             if eid_str not in self._enqueued_ids:
@@ -62,6 +65,8 @@ class EpisodeQueue:
             logger.info("Enqueued %d episodes for processing", added)
 
     def enqueue_episode(self, episode_id, force: bool = False):
+        if str(episode_id) in self._currently_processing:
+            return
         if force:
             self._forced_ids.add(str(episode_id))
         self._enqueue(str(episode_id))
@@ -126,6 +131,11 @@ class EpisodeQueue:
             self._enqueued_ids.discard(episode_id)
             forced = episode_id in self._forced_ids
             self._forced_ids.discard(episode_id)
+            if episode_id in self._currently_processing:
+                # Re-enqueued before the first run committed a running status; never pay twice.
+                continue
+            # Claim before the first await so no other worker can start the same id.
+            self._currently_processing[episode_id] = ""
 
             try:
                 async with async_session() as session:

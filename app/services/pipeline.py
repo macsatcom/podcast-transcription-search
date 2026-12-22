@@ -205,7 +205,7 @@ async def process_episode(episode_id):
         except TimeoutError:
             elapsed = time.monotonic() - t0
             stage_at_failure = current_stage
-            logger.exception(
+            logger.warning(
                 "EPISODE %s: timed out in stage '%s' after %.0fs",
                 episode_id,
                 stage_at_failure,

@@ -204,3 +204,75 @@ async def test_duplicate_enqueue_after_error_does_not_rerun(db_session, podcast,
         assert ep.retry_count == 1
     finally:
         await q.stop()
+
+
+async def test_reenqueue_while_processing_does_not_start_second_run(db_session, podcast, monkeypatch):
+    ep = await _add_episode(db_session, podcast, "inflight")
+    started = asyncio.Event()
+    release = asyncio.Event()
+    calls = {"n": 0}
+
+    async def fake_process(episode_id):
+        calls["n"] += 1
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(queue_manager, "process_episode", fake_process)
+    q = EpisodeQueue()
+    q._worker_count = 2
+    await q.start()
+    try:
+        q.enqueue_episode(str(ep.id))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        # Status is still `new` (the fake never commits `downloading`): every path re-enqueues.
+        await q.enqueue_episodes([str(ep.id)])
+        await q.enqueue_episodes([str(ep.id)], force=True)
+        await q.enqueue_new_auto()
+        for _ in range(20):
+            await asyncio.sleep(0.05)
+        assert calls["n"] == 1
+        release.set()
+        await _drain(q)
+        assert calls["n"] == 1
+    finally:
+        release.set()
+        await q.stop()
+
+
+async def test_success_after_retry_resets_retry_state(db_session, podcast, monkeypatch):
+    from io import BytesIO
+
+    from app.services import pipeline
+
+    ep = await _add_episode(
+        db_session,
+        podcast,
+        "recovered",
+        status="error",
+        error_message="download: 503",
+        retry_count=2,
+        next_retry_at=datetime.now(UTC) - timedelta(seconds=1),
+    )
+
+    async def fetch(self, url):
+        return BytesIO(b"audio")
+
+    async def transcribe(session, audio):
+        return "", [], "test-model", 0.0
+
+    async def summarize(session, text, language):
+        return "summary", 0.0
+
+    async def embed(session, texts):
+        return "test-embed", []
+
+    monkeypatch.setattr(RSSSourceAdapter, "fetch_audio", fetch)
+    monkeypatch.setattr(pipeline, "transcribe_audio", transcribe)
+    monkeypatch.setattr(pipeline, "generate_summary", summarize)
+    monkeypatch.setattr(pipeline, "embed_chunks", embed)
+    await pipeline.process_episode(ep.id)
+
+    ep = await _reload(db_session, ep)
+    assert ep.status == "ready"
+    assert ep.retry_count == 0
+    assert ep.next_retry_at is None

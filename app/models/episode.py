@@ -7,6 +7,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
 
+# Adding a status needs a migration that updates the ck_episodes_status CHECK constraint.
 EPISODE_STATUSES = (
     "new",
     "downloading",
