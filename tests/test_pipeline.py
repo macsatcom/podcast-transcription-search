@@ -254,7 +254,8 @@ async def test_saved_search_check_failure_does_not_affect_pipeline(tmp_path):
         patch("app.services.pipeline.transcribe_audio", new_callable=AsyncMock) as mock_transcribe,
         patch("app.services.pipeline.generate_summary", new_callable=AsyncMock) as mock_summarize,
         patch("app.services.pipeline.embed_chunks", new_callable=AsyncMock) as mock_embed,
-        patch("app.services.saved_searches.check_episode", side_effect=RuntimeError("boom")) as mock_check,
+        patch("app.services.saved_searches.async_session", side_effect=RuntimeError("db down")),
+        patch("app.services.notify.spawn") as mock_spawn,
     ):
         mock_session = AsyncMock()
         mock_session_factory.return_value.__aenter__.return_value = mock_session
@@ -278,5 +279,12 @@ async def test_saved_search_check_failure_does_not_affect_pipeline(tmp_path):
 
         await process_episode(mock_episode.id)
 
-        mock_check.assert_called_once_with(mock_episode.id)
+        coros = [c.args[0] for c in mock_spawn.call_args_list]
+        check = [c for c in coros if c.__name__ == "check_episode"]
+        assert len(check) == 1
+        for c in coros:
+            if c.__name__ == "check_episode":
+                await c  # the check fails inside the task and must swallow it
+            else:
+                c.close()
         assert mock_episode.status == "ready"

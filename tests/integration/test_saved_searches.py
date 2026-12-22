@@ -92,6 +92,61 @@ async def test_check_swallows_search_errors(db_session, world, monkeypatch, http
     assert httpx_mock.get_requests() == []
 
 
+async def test_failing_search_does_not_stop_later_ones(db_session, world, monkeypatch, httpx_mock):
+    await _add(db_session, "fails")
+    await _add(db_session, "klimapolitik")
+    real = saved_searches.hybrid_search
+
+    async def flaky(db, **kw):
+        if kw["q"] == "fails":
+            await db.execute(text("SELECT 1/0"))
+        return await real(db, **kw)
+
+    monkeypatch.setattr(saved_searches, "hybrid_search", flaky)
+    httpx_mock.add_response(url=HA_URL)
+    await saved_searches.check_episode(world["eps"][0].id)
+    assert len(httpx_mock.get_requests()) == 1
+
+
+async def test_english_transcript_uses_english_fts(db_session, world, monkeypatch):
+    seen = []
+
+    async def spy(db, **kw):
+        seen.append(kw["language"])
+        return {"results": []}
+
+    await _add(db_session, "x")
+    monkeypatch.setattr(saved_searches, "hybrid_search", spy)
+    await db_session.execute(
+        text("UPDATE transcripts SET detected_language = 'en' WHERE episode_id = :e"), {"e": world["eps"][0].id}
+    )
+    await db_session.commit()
+    await saved_searches.check_episode(world["eps"][0].id)
+    await saved_searches.check_episode(world["eps"][1].id)
+    assert seen == ["english", "danish"]
+
+
+async def test_append_is_guarded(db_session, world):
+    s = await _add(db_session, "x")
+    eid = str(world["eps"][0].id)
+    async with saved_searches.async_session() as session:
+        assert await saved_searches.record_notified(session, s.id, eid) is True
+        assert await saved_searches.record_notified(session, s.id, eid) is False
+    await db_session.refresh(s)
+    assert s.last_notified_episode_ids == [eid]
+
+
+async def test_record_trims_to_cap(db_session, world, monkeypatch):
+    s = await _add(db_session, "x")
+    s.last_notified_episode_ids = [str(i) for i in range(saved_searches.NOTIFIED_IDS_CAP)]
+    await db_session.commit()
+    async with saved_searches.async_session() as session:
+        assert await saved_searches.record_notified(session, s.id, "new") is True
+    await db_session.refresh(s)
+    assert len(s.last_notified_episode_ids) == saved_searches.NOTIFIED_IDS_CAP
+    assert s.last_notified_episode_ids[0] == "1" and s.last_notified_episode_ids[-1] == "new"
+
+
 async def test_no_url_sends_and_records_nothing(db_session, world, httpx_mock):
     s = await _add(db_session, "klimapolitik")
     await db_session.execute(delete(Setting).where(Setting.key == "notify_url"))
@@ -100,11 +155,6 @@ async def test_no_url_sends_and_records_nothing(db_session, world, httpx_mock):
     await db_session.refresh(s)
     assert s.last_notified_episode_ids == []
     assert httpx_mock.get_requests() == []
-
-
-async def test_notified_ids_are_capped():
-    ids = [str(i) for i in range(saved_searches.NOTIFIED_IDS_CAP + 5)]
-    assert saved_searches.cap_ids(ids) == ids[-saved_searches.NOTIFIED_IDS_CAP :]
 
 
 async def test_crud_and_validation(client, db_session, world):

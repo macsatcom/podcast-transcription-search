@@ -50,6 +50,10 @@ async def _get_url() -> str:
         return (await SettingsService(session).get_str(NOTIFY_URL)).strip()
 
 
+async def is_configured() -> bool:
+    return bool(await _get_url())
+
+
 async def send(url: str, event: str, title: str, body: str) -> None:
     """POST one notification to `url`. Raises on transport/HTTP errors."""
     host = (urlsplit(url).hostname or "").lower()
