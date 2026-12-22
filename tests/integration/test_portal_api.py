@@ -255,3 +255,39 @@ async def test_portal_search_rate_limited(portal_client):
             assert r.status_code == 200
         r = await portal_client.get("/api/search", params={"q": "x"})
     assert r.status_code == 429
+
+
+async def test_portal_search_rate_limit_is_per_forwarded_client_when_proxy_trusted(portal_client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "trust_proxy_headers", True)
+    a = {"X-Forwarded-For": "203.0.113.7"}
+    b = {"X-Forwarded-For": "203.0.113.7, 203.0.113.8"}
+    with patch("app.routers.portal_api.run_search", new=AsyncMock(return_value={"results": []})):
+        for _ in range(60):
+            assert (await portal_client.get("/api/search", params={"q": "x"}, headers=a)).status_code == 200
+        assert (await portal_client.get("/api/search", params={"q": "x"}, headers=a)).status_code == 429
+        assert (await portal_client.get("/api/search", params={"q": "x"}, headers=b)).status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+async def test_portal_has_no_api_docs(portal_client, path):
+    assert (await portal_client.get(path)).status_code == 404
+
+
+async def test_portal_topic_episodes_exclude_non_ready(portal_client_scoped_to_A, seeded_A_and_B, db_session):
+    reset = Episode(
+        id=uuid.uuid4(),
+        podcast_id=seeded_A_and_B["A"].id,
+        guid=f"g-{uuid.uuid4()}",
+        title="reset one",
+        audio_url="https://example.com/r.mp3",
+        status="pending",
+        media_type="podcast",
+    )
+    db_session.add(reset)
+    await db_session.flush()
+    db_session.add(EpisodeTopic(topic_id=seeded_A_and_B["topic"].id, episode_id=reset.id, score=0.95))
+    await db_session.flush()
+    eps = (await portal_client_scoped_to_A.get(f"/api/insights/topics/{seeded_A_and_B['topic'].id}/episodes")).json()
+    assert [e["id"] for e in eps] == [str(seeded_A_and_B["EA"].id)]

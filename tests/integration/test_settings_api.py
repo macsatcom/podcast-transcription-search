@@ -69,3 +69,18 @@ async def test_same_origin_and_missing_origin_allowed(client):
     assert resp.status_code == 200
     resp = await client.put("/api/settings", json={"self_hosted_whisper_url": "http://b"})
     assert resp.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_null_origin_is_rejected(client):
+    resp = await client.put("/api/settings", json={"self_hosted_whisper_url": "http://x"}, headers={"Origin": "null"})
+    assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["patch", "delete"])
+async def test_cross_origin_patch_and_delete_rejected(client, method):
+    resp = await getattr(client, method)(
+        "/api/portals/00000000-0000-0000-0000-000000000001", headers={"Origin": "http://evil.example"}
+    )
+    assert resp.status_code == 403
