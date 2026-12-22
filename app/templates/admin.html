@@ -47,6 +47,30 @@
       </div>
     </div>
 
+    <!-- Sync -->
+    <div class="card" style="padding:20px;" x-data="syncAll()" x-init="load()">
+      <h2 class="section-title mb-3">Sources</h2>
+      <div class="flex items-center gap-3">
+        <button @click="start()" :disabled="running" class="btn btn-primary btn-sm">
+          <span x-show="running" class="spinner" style="width:10px;height:10px;"></span>
+          <span x-text="running ? 'Syncing...' : 'Sync all'"></span>
+        </button>
+        <span class="text-xs text-tertiary" x-text="error || summary" :class="error && 'text-red'"></span>
+      </div>
+      <div class="flex flex-col gap-2 mt-4" x-show="status && status.sources.length">
+        <template x-for="s in (status ? status.sources : [])" :key="s.id">
+          <div class="flex items-center justify-between gap-3 text-sm">
+            <span class="truncate" x-text="s.podcast_title"></span>
+            <span class="flex items-center gap-2" style="flex-shrink:0;">
+              <span class="badge badge-gray" x-text="s.source_type"></span>
+              <span class="badge" :class="s.consecutive_failures ? 'badge-red' : 'badge-green'"
+                    :title="s.last_error || ''" x-text="sourceHealth(s)"></span>
+            </span>
+          </div>
+        </template>
+      </div>
+    </div>
+
     <!-- OpenRouter -->
     <div class="card" style="padding:20px;">
       <h2 class="section-title mb-3">OpenRouter</h2>
@@ -312,6 +336,7 @@
   </template>
 </div>
 
+<script src="/static/js/sync.js"></script>
 <script>
 function portalManager() {
   return {

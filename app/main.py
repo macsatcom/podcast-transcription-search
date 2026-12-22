@@ -28,6 +28,7 @@ from app.routers import (
     api_queue,
     api_search,
     api_settings,
+    api_sync,
     auth_ui,
     health,
     ui,
@@ -249,6 +250,7 @@ app.include_router(api_episodes.router)
 app.include_router(api_queue.router)
 app.include_router(api_search.router)
 app.include_router(api_settings.router)
+app.include_router(api_sync.router)
 app.include_router(ui.router)
 app.include_router(api_portals.router)
 app.include_router(api_abs.router)

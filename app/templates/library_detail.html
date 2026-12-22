@@ -41,6 +41,13 @@
             <span x-text="transcribing ? 'Enqueuing...' : 'Transcribe Book'"></span>
           </button>
         </div>
+        <div class="flex items-center gap-3 mt-3" x-data="syncAll()" x-init="load()">
+          <button @click="start()" :disabled="running" class="btn btn-ghost btn-sm">
+            <span x-show="running" class="spinner" style="width:10px;height:10px;"></span>
+            <span x-text="running ? 'Syncing...' : 'Sync all'"></span>
+          </button>
+          <span class="text-xs text-tertiary" x-text="error || summary" :class="error && 'text-red'"></span>
+        </div>
       </div>
     </div>
   </div>
@@ -130,6 +137,7 @@
 </div>
 
 <style>[x-cloak] { display: none !important; }</style>
+<script src="/static/js/sync.js"></script>
 <script>
 function itemDetail() {
   return {

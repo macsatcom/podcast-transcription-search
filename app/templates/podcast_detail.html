@@ -37,9 +37,12 @@
         <input type="checkbox" :checked="podcast.auto_process" @change="toggleAutoProcess()" class="checkbox">
         <span class="font-medium">Auto-process</span>
       </label>
-      <button @click="pollNow()" class="btn btn-ghost btn-sm" x-text="polling ? 'Polling...' : 'Poll Now'"></button>
+      <button @click="pollNow()" :disabled="polling" class="btn btn-ghost btn-sm">
+        <span x-show="polling" class="spinner" style="width:10px;height:10px;"></span>
+        <span x-text="polling ? 'Syncing...' : 'Sync now'"></span>
+      </button>
     </div>
-    <p x-show="pollResult" x-text="pollResult" class="text-xs text-tertiary mt-2"></p>
+    <p x-show="pollResult" x-text="pollResult" class="text-xs mt-2" :class="pollFailed ? 'text-red' : 'text-tertiary'"></p>
   </div>
 
   <!-- Edit Modal -->
@@ -208,7 +211,7 @@ function podcastDetail() {
     podcast: {}, episodes: [], filteredEpisodes: [],
     allEpisodesLoaded: false, episodeLoadError: '',
     loadingStopped: false,
-    polling: false, pollResult: '',
+    polling: false, pollResult: '', pollFailed: false,
     processingAll: false, processAllResult: '',
     filterText: '', statusFilter: '',
     selectedById: {},
@@ -361,19 +364,28 @@ function podcastDetail() {
     },
 
     async pollNow() {
-      this.polling = true; this.pollResult = '';
+      this.polling = true; this.pollResult = ''; this.pollFailed = false;
       const r = await fetch('/api/podcasts/' + this.podcastId + '/poll', { method: 'POST' });
       if (r.ok) {
-        const data = await r.json();
-        const failed = (data.results || []).filter(x => x.status === 'error');
-        this.pollResult = failed.length ? 'Poll failed: ' + failed.map(x => x.error).join('; ') : 'Polled!';
+        const results = (await r.json()).results || [];
+        const failed = results.filter(x => x.status === 'error');
+        const new_ = results.reduce((n, x) => n + (x.new || 0), 0);
+        const skipped = results.reduce((n, x) => n + (x.skipped || 0), 0);
+        if (failed.length) {
+          this.pollFailed = true;
+          this.pollResult = 'Sync failed: ' + failed.map(x => x.error).join('; ');
+        } else if (results.length && results.every(x => x.status === 'already_running')) {
+          this.pollResult = 'Sync already in progress';
+        } else {
+          this.pollResult = new_ + ' new · ' + skipped + ' skipped';
+        }
         this.episodes = [];
         this.selectedById = {};
         this._nextOffset = 0;
         await this.loadEpisodes();
       }
-      else { this.pollResult = 'Poll failed.'; }
-      this.polling = false; setTimeout(() => this.pollResult = '', 3000);
+      else { this.pollFailed = true; this.pollResult = 'Sync failed.'; }
+      this.polling = false; setTimeout(() => this.pollResult = '', this.pollFailed ? 10000 : 5000);
     },
 
     async saveEdit() {
