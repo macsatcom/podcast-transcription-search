@@ -1,3 +1,4 @@
+import math
 import re
 import unicodedata
 from typing import Literal
@@ -269,9 +270,11 @@ def _timed_segments(segments) -> list[tuple[float, float, str]]:
             continue
         start, end = seg.get("start"), seg.get("end")
         text = _cue_text(seg.get("text"))
-        if not isinstance(start, int | float) or not isinstance(end, int | float) or not text:
+        if not text or not all(
+            isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) for v in (start, end)
+        ):
             continue
-        out.append((float(start), float(end), text))
+        out.append((float(start), float(max(end, start)), text))
     return out
 
 

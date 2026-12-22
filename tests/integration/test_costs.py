@@ -335,3 +335,46 @@ async def test_held_manual_episode_logs_not_requeued(db_session, podcasts, monke
     assert not any("budget" in str(c) for c in log.info.call_args_list)
     assert log.warning.call_count == 1
     assert "not re-queued automatically" in log.warning.call_args[0][0]
+
+
+async def test_budget_held_ids_cleared_when_cap_lifted(db_session, podcasts, monkeypatch):
+    a, _ = podcasts
+    await _spent_this_month(db_session, a)
+    held = await _ep(db_session, a, "held-clear")
+    await _set_budget(db_session, "1")
+
+    async def fake_process(eid):
+        pass
+
+    monkeypatch.setattr(queue_manager, "process_episode", fake_process)
+    q = EpisodeQueue()
+    await _run_worker(q, [str(held.id)])
+    assert q._budget_held_ids == {str(held.id)}
+
+    await db_session.execute(delete(Setting).where(Setting.key == setting_keys.MONTHLY_BUDGET_USD))
+    await db_session.commit()
+    other = await _ep(db_session, a, "after-cap")
+    await _run_worker(q, [str(other.id)])
+    assert q._budget_held_ids == set()
+
+
+async def test_auto_enqueue_skipped_at_cap(db_session, podcasts):
+    a, _ = podcasts
+    a.auto_process = True
+    await db_session.commit()
+    await _spent_this_month(db_session, a)
+    await _ep(db_session, a, "auto-new")
+    await _ep(
+        db_session,
+        a,
+        "auto-err",
+        status="error",
+        error_message="download: 503",
+        retry_count=1,
+        next_retry_at=datetime.now(UTC) - timedelta(seconds=1),
+    )
+    await _set_budget(db_session, "1")
+    q = EpisodeQueue()
+    assert await q.enqueue_new_auto() == 0
+    assert await q.enqueue_retryable_errors() == 0
+    assert q.get_queued_ids() == []

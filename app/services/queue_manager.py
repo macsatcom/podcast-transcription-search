@@ -51,8 +51,10 @@ class EpisodeQueue:
         # Entries are (priority, seq, episode_id); seq keeps FIFO order within a priority.
         self._queue: asyncio.PriorityQueue[tuple[int, int, str]] = asyncio.PriorityQueue()
         self._seq = itertools.count()
-        # Live priority per queued id. An upgrade pushes a second entry; the older one is stale.
+        # Live priority and seq per queued id. An upgrade pushes a second entry; any entry
+        # whose seq no longer matches is stale (priority alone can't tell a re-enqueue apart).
         self._queued_priority: dict[str, int] = {}
+        self._queued_seq: dict[str, int] = {}
         # Concurrent paid runs are bounded by the worker count.
         self._worker_count = settings.max_concurrent_processing
         self._workers: list[asyncio.Task] = []
@@ -70,8 +72,10 @@ class EpisodeQueue:
         if eid in self._enqueued_ids and self._queued_priority.get(eid, PRIORITY_AUTO) <= priority:
             return False
         self._enqueued_ids.add(eid)
+        seq = next(self._seq)
         self._queued_priority[eid] = priority
-        self._queue.put_nowait((priority, next(self._seq), eid))
+        self._queued_seq[eid] = seq
+        self._queue.put_nowait((priority, seq, eid))
         return True
 
     async def enqueue_episodes(self, episode_ids: list, force: bool = False):
@@ -112,6 +116,8 @@ class EpisodeQueue:
         """Enqueue `error` episodes whose bounded auto-retry is due."""
         now = datetime.now(UTC)
         async with async_session() as session:
+            if await self._budget_blocks_auto(session):
+                return 0
             result = await session.execute(
                 select(Episode)
                 .where(
@@ -132,6 +138,8 @@ class EpisodeQueue:
     async def enqueue_new_auto(self, limit: int = 500) -> int:
         """Enqueue `new` episodes of auto_process podcasts; `error` episodes are left alone."""
         async with async_session() as session:
+            if await self._budget_blocks_auto(session):
+                return 0
             result = await session.execute(
                 select(Episode.id)
                 .join(Podcast, Podcast.id == Episode.podcast_id)
@@ -144,19 +152,27 @@ class EpisodeQueue:
             await self.enqueue_episodes(ids)
         return len(ids)
 
+    async def _budget_blocks_auto(self, session) -> bool:
+        """At the cap, skip auto enqueueing (the worker hold is the real gate); below it, reset held-log state."""
+        if await budget_reached(session):
+            return True
+        self._budget_held_ids.clear()
+        return False
+
     async def _worker(self, worker_id: int):
         logger.info("Queue worker %d started", worker_id)
         while self._running:
             try:
-                priority, _, episode_id = await asyncio.wait_for(self._queue.get(), timeout=1.0)
+                _, seq, episode_id = await asyncio.wait_for(self._queue.get(), timeout=1.0)
             except TimeoutError:
                 continue
 
-            if episode_id not in self._enqueued_ids or self._queued_priority.get(episode_id) != priority:
+            if episode_id not in self._enqueued_ids or self._queued_seq.get(episode_id) != seq:
                 # Superseded by a higher-priority entry for the same id, or already taken/cleared.
                 continue
             self._enqueued_ids.discard(episode_id)
             self._queued_priority.pop(episode_id, None)
+            self._queued_seq.pop(episode_id, None)
             forced = episode_id in self._forced_ids
             self._forced_ids.discard(episode_id)
             if episode_id in self._currently_processing:
@@ -186,7 +202,7 @@ class EpisodeQueue:
                                     episode_id,
                                 )
                         continue
-                    self._budget_held_ids.discard(episode_id)
+                    self._budget_held_ids.clear()
                     if forced:
                         episode.retry_count = 0
                         episode.next_retry_at = None
@@ -295,6 +311,7 @@ class EpisodeQueue:
                 break
         self._enqueued_ids.clear()
         self._queued_priority.clear()
+        self._queued_seq.clear()
         self._forced_ids.clear()
         logger.info("Queue cleared — all items removed")
 

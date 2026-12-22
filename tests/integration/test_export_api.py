@@ -125,3 +125,24 @@ async def test_export_404(client, db_session):
     ep = await _seed(db_session, with_transcript=False)
     r = await client.get(f"/api/episodes/{ep.id}/export?format=txt")
     assert r.status_code == 404
+
+
+def test_timed_segments_skips_non_finite_and_bool():
+    from app.routers.api_episodes import _timed_segments
+
+    segs = [
+        {"start": float("nan"), "end": 2.0, "text": "nan"},
+        {"start": 1.0, "end": float("inf"), "text": "inf"},
+        {"start": True, "end": 2.0, "text": "bool"},
+        {"start": 5.0, "end": 3.0, "text": "backwards"},
+    ]
+    assert _timed_segments(segs) == [(5.0, 5.0, "backwards")]
+
+
+@pytest.mark.asyncio
+async def test_export_srt_skips_bool_segment(client, db_session):
+    ep = await _seed(db_session, segments=[{"start": True, "end": False, "text": "x"}, *SEGMENTS])
+    r = await client.get(f"/api/episodes/{ep.id}/export?format=srt")
+    assert r.status_code == 200
+    assert r.text.startswith("1\n00:00:01,500 --> ")
+    assert "x\n" not in r.text.split("\n\n")[0]

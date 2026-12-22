@@ -193,6 +193,7 @@ async def test_duplicate_enqueue_after_error_does_not_rerun(db_session, podcast,
     q._queue.put_nowait((10, 1, str(ep.id)))
     q._enqueued_ids.add(str(ep.id))
     q._queued_priority[str(ep.id)] = 10
+    q._queued_seq[str(ep.id)] = 0
     await q.start()
     try:
         await _drain(q)
@@ -372,3 +373,31 @@ async def test_upgrade_queued_auto_to_manual_runs_once_early(db_session, podcast
     assert ran[0] == str(target.id)
     assert ran.count(str(target.id)) == 1
     assert len(ran) == 4
+
+
+async def test_upgrade_then_auto_reenqueue_after_run_keeps_newer_entry(db_session, podcast, monkeypatch):
+    target = await _add_episode(db_session, podcast, "seq-target")
+    other = await _add_episode(db_session, podcast, "seq-other")
+    tid, oid = str(target.id), str(other.id)
+    ran: list[str] = []
+    q = EpisodeQueue()
+    q._worker_count = 1
+
+    async def fake_process(episode_id):
+        ran.append(episode_id)
+        if len(ran) == 1 and episode_id == tid:
+            # Auto tick re-enqueues the id while the stale auto entry (priority 10) is still queued.
+            q._currently_processing.pop(episode_id, None)
+            await q.enqueue_episodes([episode_id])
+
+    monkeypatch.setattr(queue_manager, "process_episode", fake_process)
+    await q.enqueue_episodes([tid, oid])  # auto entries, priority 10
+    await q.enqueue_episodes([tid], force=True)  # upgrade; the auto entry is now stale
+    await q.start()
+    try:
+        await _drain(q)
+    finally:
+        await q.stop()
+    # One run per live enqueue; the re-enqueued target queues behind `other`, not via the stale entry.
+    assert ran == [tid, oid, tid]
+    assert q.get_queued_ids() == []
