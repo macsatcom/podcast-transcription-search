@@ -9,7 +9,7 @@ from app.database import get_db
 from app.models.episode import Episode
 from app.models.podcast import Podcast
 from app.models.source_config import SourceConfig
-from app.services.rss_poller import poll_feed
+from app.services.sync import sync_source
 
 router = APIRouter(prefix="/api/podcasts", tags=["podcasts"])
 
@@ -164,7 +164,7 @@ async def poll_podcast(podcast_id: UUID, db: AsyncSession = Depends(get_db)):
     )
     config = result.scalar_one_or_none()
     if config:
-        await poll_feed(config.id)
+        await sync_source(config.id)
     return {"status": "polled"}
 
 

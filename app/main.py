@@ -32,10 +32,9 @@ from app.routers import (
     health,
     ui,
 )
-from app.services.abs_poller import poll_abs_libraries
 from app.services.clustering import run_clustering
 from app.services.queue_manager import episode_queue
-from app.services.rss_poller import poll_all_feeds
+from app.services.sync import sync_due_sources
 
 setup_logging(log_dir=settings.log_dir)
 logger = logging.getLogger(__name__)
@@ -158,17 +157,12 @@ async def lifespan(app: FastAPI):
     await episode_queue.start()
 
     scheduler.add_job(
-        poll_all_feeds,
+        sync_due_sources,
         trigger="interval",
-        hours=6,
-        id="rss_poll",
-        replace_existing=True,
-    )
-    scheduler.add_job(
-        poll_abs_libraries,
-        trigger="interval",
-        hours=6,
-        id="abs_poll",
+        minutes=5,
+        id="sync_due",
+        max_instances=1,
+        coalesce=True,
         replace_existing=True,
     )
     scheduler.add_job(

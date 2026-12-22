@@ -1,6 +1,4 @@
-import asyncio
 import logging
-from datetime import UTC, datetime
 
 from sqlalchemy import select
 
@@ -14,54 +12,39 @@ from app.services.queue_manager import episode_queue
 logger = logging.getLogger(__name__)
 
 
-async def poll_abs_libraries():
-    async with async_session() as session:
-        result = await session.execute(
-            select(SourceConfig).where(
-                SourceConfig.source_type == "abs",
-                SourceConfig.enabled,
-            )
-        )
-        configs = result.scalars().all()
+async def poll_abs_source(source_config_id, adapter: ABSSourceAdapter | None = None) -> tuple[int, int]:
+    """Discover new episodes for an ABS source. Returns (new, skipped); raises on failure.
 
-    await asyncio.gather(*(poll_abs_source(c.id) for c in configs), return_exceptions=True)
-
-
-async def poll_abs_source(source_config_id):
+    A shared adapter passed in by the caller is not closed here.
+    """
     async with async_session() as session:
         config = await session.get(SourceConfig, source_config_id)
         if not config:
-            return
+            raise LookupError(f"Source config {source_config_id} not found")
 
         podcast = await session.get(Podcast, config.podcast_id)
         if not podcast:
-            logger.warning("Podcast %s not found for source config %s", config.podcast_id, config.id)
-            return
+            raise LookupError(f"Podcast {config.podcast_id} not found for source config {config.id}")
 
         abs_item_id = config.url
         if not abs_item_id:
-            return
+            raise ValueError(f"Source config {config.id} has no ABS item id")
 
-        adapter = ABSSourceAdapter()
-        try:
-            try:
-                episodes_meta = await adapter.discover_new(abs_item_id)
-            except Exception as e:
-                logger.error("ABS poll failed for item %s: %s", abs_item_id, e)
-                return
-        finally:
-            await adapter.close()
+        if adapter is None:
+            async with ABSSourceAdapter() as own_adapter:
+                episodes_meta = await own_adapter.discover_new(abs_item_id)
+        else:
+            episodes_meta = await adapter.discover_new(abs_item_id)
+
+        existing_guids = set(
+            (await session.execute(select(Episode.guid).where(Episode.podcast_id == podcast.id))).scalars()
+        )
 
         new_episodes = []
         for meta in episodes_meta:
-            existing = await session.execute(
-                select(Episode).where(
-                    Episode.podcast_id == podcast.id,
-                    Episode.guid == meta.guid,
-                )
-            )
-            if existing.scalar_one_or_none():
+            if meta.guid in existing_guids:
                 continue
+            existing_guids.add(meta.guid)
 
             if podcast.cover_url is None and meta.cover_url:
                 podcast.cover_url = meta.cover_url
@@ -93,5 +76,5 @@ async def poll_abs_source(source_config_id):
             await episode_queue.enqueue_episodes([str(ep.id) for ep in new_episodes])
             logger.info("ABS poll: enqueued %d new episodes for %s", len(new_episodes), podcast.title)
 
-        config.last_polled_at = datetime.now(UTC)
-        await session.commit()
+    # Task 7 reports real skipped counts.
+    return len(new_episodes), 0
