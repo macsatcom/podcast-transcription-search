@@ -18,12 +18,13 @@ from app.adapters.abs import get_abs_adapter
 from app.adapters.rss import RSSSourceAdapter
 from app.database import async_session
 from app.models.source_config import SourceConfig
-from app.services import abs_poller, rss_poller
+from app.services import abs_poller, notify, rss_poller
 from app.services.queue_manager import episode_queue
 
 logger = logging.getLogger(__name__)
 
 BACKOFF_MINUTES = [5, 15, 60, 120]
+SOURCE_FAILING_THRESHOLD = 3
 
 
 @dataclass
@@ -68,6 +69,8 @@ async def _record(source_id: uuid.UUID, result: SyncResult) -> None:
             delay = BACKOFF_MINUTES[min(cfg.consecutive_failures - 1, len(BACKOFF_MINUTES) - 1)]
             cfg.next_retry_at = now + timedelta(minutes=delay)
         await session.commit()
+        if result.status != "ok" and cfg.consecutive_failures == SOURCE_FAILING_THRESHOLD:
+            notify.spawn(notify.source_failing(cfg.podcast_id, cfg.consecutive_failures, result.error))
 
 
 async def sync_source(source_id: uuid.UUID, *, adapter=None) -> SyncResult:

@@ -14,6 +14,7 @@ from app.adapters.abs import get_abs_adapter
 from app.database import async_session
 from app.models.episode import Episode
 from app.models.transcript import Transcript, TranscriptChunk
+from app.services import notify
 from app.services.embedder import chunk_transcript, embed_chunks
 from app.services.summarize import generate_summary
 from app.services.transcribe import transcribe_audio
@@ -70,6 +71,7 @@ def mark_failed(episode: Episode, message: str, transient: bool) -> None:
         episode.next_retry_at = datetime.now(UTC) + RETRY_DELAYS[episode.retry_count - 1]
     else:
         episode.next_retry_at = None
+        notify.spawn(notify.episode_failed_final(episode.title, episode.podcast_id, episode.error_message))
 
 
 async def _record_failure(session, episode_id, message: str, transient: bool) -> None:
@@ -196,6 +198,7 @@ async def process_episode(episode_id):
             episode.next_retry_at = None
             await session.commit()
             logger.info("EPISODE %s: total %.0fs \u2014 ready", episode_id, total)
+            notify.spawn(notify.episode_ready(episode.title, episode.podcast_id))
             event_logger.info(
                 "episode_complete",
                 extra={

@@ -9,7 +9,8 @@ from app import auth
 from app.adapters.abs import ABSSourceAdapter
 from app.database import get_db
 from app.models.setting import Setting
-from app.services import reembed
+from app.services import notify, reembed, setting_keys
+from app.services.settings_service import SettingsService
 
 logger = logging.getLogger(__name__)
 
@@ -24,9 +25,14 @@ VALID_KEYS = {
     "self_hosted_whisper_url",
     "abs_url",
     "abs_api_key",
+    setting_keys.NOTIFY_URL,
+    setting_keys.NOTIFY_ON_READY,
 }
 
-SECRET_KEYS = {k for k in VALID_KEYS if k.endswith(("_api_key", "_token", "_secret", "_password"))}
+SECRET_KEYS = {k for k in VALID_KEYS if k.endswith(("_api_key", "_token", "_secret", "_password"))} | {
+    # May embed a Home Assistant webhook id or an ntfy token.
+    setting_keys.NOTIFY_URL,
+}
 
 
 def _secret_hint(value: str) -> str:
@@ -278,3 +284,16 @@ async def test_abs_connection(db: AsyncSession = Depends(get_db)):
         except Exception:
             logger.exception("ABS connection test failed")
             return {"ok": False, "error": "Connection failed"}
+
+
+@router.post("/notify/test")
+async def test_notify(db: AsyncSession = Depends(get_db)):
+    url = (await SettingsService(db).get_str(setting_keys.NOTIFY_URL)).strip()
+    if not url:
+        return {"ok": False, "error": "Notification URL is not set"}
+    try:
+        await notify.send(url, "test", "Podcast search test", "Notifications are working.")
+        return {"ok": True}
+    except Exception as e:
+        logger.warning("Notification test failed: %s", type(e).__name__)
+        return {"ok": False, "error": "Notification failed"}
