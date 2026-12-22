@@ -53,6 +53,8 @@
           </span>
         </div>
         <button type="submit" class="btn btn-primary btn-lg">Search</button>
+        <button type="button" @click="saveSearch()" x-show="keyword.trim() || natural.trim()" class="btn btn-ghost btn-sm">Save this search</button>
+        <span class="text-xs text-secondary" style="align-self:center;" x-show="saveMessage" x-text="saveMessage"></span>
       </div>
     </form>
 
@@ -359,6 +361,14 @@ function exploreView() {
       const data = await r.json();
       if (data.length > 100) { this.episodes = []; this.episodesTooMany = true; }
       else { this.episodes = data; this.episodesTooMany = false; }
+    },
+
+    saveMessage: '',
+    async saveSearch() {
+      const keyword = this.keyword.trim();
+      const body = { query: keyword || this.natural.trim(), mode: keyword ? 'fts' : 'semantic', podcast_ids: this.podcastFilter ? [this.podcastFilter] : [] };
+      const r = await fetch('/api/saved-searches', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
+      this.saveMessage = r.ok ? 'Saved: alerts on new matching episodes.' : 'Could not save this search.';
     },
 
     async doSearch() {

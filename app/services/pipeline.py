@@ -16,7 +16,7 @@ from app.models.cost_event import CostEvent
 from app.models.episode import Episode
 from app.models.podcast import Podcast
 from app.models.transcript import Transcript, TranscriptChunk
-from app.services import notify
+from app.services import notify, saved_searches
 from app.services.embedder import (
     EMBEDDING_RECIPE,
     EmbeddingDimensionError,
@@ -260,6 +260,7 @@ async def process_episode(episode_id):
             await session.commit()
             logger.info("EPISODE %s: total %.0fs \u2014 ready", episode_id, total)
             notify.spawn(notify.episode_ready(episode.title, episode.podcast_id))
+            saved_searches.schedule_check(episode.id)
             event_logger.info(
                 "episode_complete",
                 extra={

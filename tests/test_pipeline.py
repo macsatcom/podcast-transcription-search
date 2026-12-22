@@ -244,3 +244,39 @@ async def test_pipeline_embeds_with_context_header_but_stores_raw_text(tmp_path)
     rows = [c for c in session.execute.await_args_list if len(c.args) == 2][-1].args[1]
     assert rows[0]["text"] == "Hej med dig"
     assert rows[0]["embedding_recipe"] == EMBEDDING_RECIPE == "ctx1"
+
+
+@pytest.mark.asyncio
+async def test_saved_search_check_failure_does_not_affect_pipeline(tmp_path):
+    with (
+        patch("app.services.pipeline.async_session") as mock_session_factory,
+        patch("app.services.pipeline.RSSSourceAdapter") as mock_adapter_cls,
+        patch("app.services.pipeline.transcribe_audio", new_callable=AsyncMock) as mock_transcribe,
+        patch("app.services.pipeline.generate_summary", new_callable=AsyncMock) as mock_summarize,
+        patch("app.services.pipeline.embed_chunks", new_callable=AsyncMock) as mock_embed,
+        patch("app.services.saved_searches.check_episode", side_effect=RuntimeError("boom")) as mock_check,
+    ):
+        mock_session = AsyncMock()
+        mock_session_factory.return_value.__aenter__.return_value = mock_session
+        mock_episode = MagicMock()
+        mock_episode.status = "new"
+        mock_episode.id = uuid4()
+        mock_episode.abs_item_id = None
+        mock_episode.source_type = "rss"
+        mock_session.get.side_effect = lambda model, id: (
+            mock_episode if str(id) == str(mock_episode.id) else MagicMock()
+        )
+        mock_result = MagicMock()
+        mock_result.scalar_one_or_none.return_value = None
+        mock_session.execute.return_value = mock_result
+        mock_adapter = AsyncMock()
+        mock_adapter.fetch_audio.return_value = tmp_path / "missing.bin"
+        mock_adapter_cls.return_value = mock_adapter
+        mock_transcribe.return_value = ("text words", [{"start": 0.0, "end": 1.0, "text": "text words"}], "m", 0.0)
+        mock_summarize.return_value = ("s", 0.0)
+        mock_embed.return_value = ("openai/text-embedding-3-large", [[0.1] * 3072], 0.0)
+
+        await process_episode(mock_episode.id)
+
+        mock_check.assert_called_once_with(mock_episode.id)
+        assert mock_episode.status == "ready"

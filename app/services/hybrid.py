@@ -59,7 +59,7 @@ def _empty_response() -> dict:
 async def _maybe_rerank(db: AsyncSession, query: str, fused: list[dict], source: str) -> tuple[list[dict], bool]:
     settings = SettingsService(db)
     model = (await settings.get_str(RERANK_MODEL)).strip()
-    if not model or len(fused) <= 1:
+    if source == "none" or not model or len(fused) <= 1:
         return fused, False
     if source != "portal":
         return await _rerank_head(db, model, query, fused)
@@ -98,7 +98,7 @@ async def hybrid_search(
 ) -> dict:
     """podcast_ids=None means all podcasts; [] means no results.
 
-    rerank_source="portal" reranks only when rerank_portal is on and a portal slot is free."""
+    rerank_source="none" never reranks; "portal" reranks only when rerank_portal is on and a portal slot is free."""
     if podcast_ids is not None and not podcast_ids:
         return _empty_response()
 

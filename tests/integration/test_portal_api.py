@@ -37,6 +37,9 @@ ADMIN_ROUTES = [
     ("post", "/api/settings/reembed/start"),
     ("post", "/api/settings/reembed/finish"),
     ("post", "/api/settings/reembed/cancel"),
+    ("get", "/api/saved-searches"),
+    ("post", "/api/saved-searches"),
+    ("delete", f"/api/saved-searches/{UUID}"),
 ]
 
 

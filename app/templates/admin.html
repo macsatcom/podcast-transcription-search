@@ -166,6 +166,32 @@
       <p class="text-xs text-tertiary" x-show="message" x-text="message"></p>
     </div>
 
+    <!-- Saved searches -->
+    <div class="card" style="padding:20px;" x-data="savedSearchesPanel()">
+      <h2 class="section-title mb-3">Saved searches</h2>
+      <p class="text-xs text-tertiary mb-3">Each new ready episode is checked against these; hits are sent to the notification URL. Keyword (FTS) is cheapest; semantic and auto embed the query once per search per new episode.</p>
+      <p class="text-xs text-red" x-show="error" x-text="error"></p>
+      <div class="flex flex-col gap-2 mb-3">
+        <template x-for="s in items" :key="s.id">
+          <div class="flex justify-between gap-3 text-sm">
+            <span class="truncate" x-text="s.query"></span>
+            <span class="text-xs text-tertiary" x-text="s.mode + (s.podcast_ids.length ? ' · ' + s.podcast_ids.length + ' podcast(s)' : ' · all podcasts')"></span>
+            <button @click="remove(s)" class="btn btn-ghost btn-sm text-red">Delete</button>
+          </div>
+        </template>
+        <p class="text-xs text-tertiary" x-show="!items.length">No saved searches.</p>
+      </div>
+      <div class="flex items-end gap-2">
+        <input type="text" x-model="query" maxlength="500" class="input flex-1" placeholder="Query">
+        <select x-model="mode" class="input" style="width:auto;">
+          <option value="fts">Keyword</option>
+          <option value="semantic">Semantic</option>
+          <option value="auto">Auto</option>
+        </select>
+        <button @click="add()" class="btn btn-sm">Add</button>
+      </div>
+    </div>
+
     <!-- OpenRouter -->
     <div class="card" style="padding:20px;">
       <h2 class="section-title mb-3">OpenRouter</h2>
@@ -503,6 +529,25 @@
 
 <script src="/static/js/sync.js"></script>
 <script>
+function savedSearchesPanel() {
+  return {
+    items: [], query: '', mode: 'fts', error: '',
+    async init() { await this.load(); },
+    async load() {
+      const r = await fetch('/api/saved-searches');
+      this.items = r.ok ? await r.json() : [];
+    },
+    async add() {
+      this.error = '';
+      const r = await fetch('/api/saved-searches', { method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ query: this.query, mode: this.mode }) });
+      if (!r.ok) { this.error = 'Could not save (empty query, over 500 characters, or 50 searches already).'; return; }
+      this.query = ''; await this.load();
+    },
+    async remove(s) { await fetch('/api/saved-searches/' + s.id, { method: 'DELETE' }); await this.load(); },
+  };
+}
+
 function costsPanel() {
   return {
     months: [], thisMonth: 0, cap: null, capped: false, budget: '', error: '', message: '',
