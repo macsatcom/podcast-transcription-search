@@ -1,4 +1,6 @@
+import asyncio
 import json
+import logging
 from types import SimpleNamespace
 
 import httpx
@@ -113,26 +115,130 @@ def _ep(podcast_id, retry_count):
     )
 
 
-async def test_episode_failed_final_only_when_budget_exhausted(db_session, podcast, httpx_mock, spawned):
-    await _set(db_session, "notify_url", HA_URL)
-    pipeline.mark_failed(_ep(podcast.id, 0), "net blip", transient=True)
+async def test_mark_failed_reports_finality_without_notifying(podcast, spawned):
+    assert pipeline.mark_failed(_ep(podcast.id, 0), "net blip", transient=True) is False
+    assert pipeline.mark_failed(_ep(podcast.id, len(pipeline.RETRY_DELAYS)), "still down", transient=True) is True
+    assert pipeline.mark_failed(_ep(podcast.id, 0), "bad audio", transient=False) is True
     assert spawned == []
 
-    pipeline.mark_failed(_ep(podcast.id, len(pipeline.RETRY_DELAYS)), "still down", transient=True)
-    pipeline.mark_failed(_ep(podcast.id, 0), "bad audio", transient=False)
-    assert len(spawned) == 2
+
+class _FakeSession:
+    def __init__(self, episode, commit_error=None):
+        self.episode = episode
+        self.commit_error = commit_error
+        self.commits = 0
+
+    async def rollback(self):
+        pass
+
+    async def get(self, model, key):
+        return self.episode
+
+    async def commit(self):
+        assert self.commits == 0
+        if self.commit_error:
+            raise self.commit_error
+        self.commits += 1
+
+
+async def test_final_failure_notifies_once_after_commit(db_session, podcast, httpx_mock, spawned):
+    await _set(db_session, "notify_url", HA_URL)
+    session = _FakeSession(_ep(podcast.id, len(pipeline.RETRY_DELAYS)))
+
+    def spawn_after_commit(coro):
+        assert session.commits == 1
+        spawned.append(coro)
+
+    pipeline.notify.spawn = spawn_after_commit  # restored by the `spawned` monkeypatch
+    await pipeline._record_failure(session, "id", "still down", transient=True)
+    assert len(spawned) == 1
 
     httpx_mock.add_response(url=HA_URL)
-    httpx_mock.add_response(url=HA_URL)
-    for c in spawned:
-        await c
-    payloads = [json.loads(r.content) for r in httpx_mock.get_requests()]
-    assert payloads[0] == {
+    await spawned[0]
+    assert json.loads(httpx_mock.get_request().content) == {
         "event": "episode_failed_final",
         "title": "Episode failed: Ep 2",
         "body": "Café Show: Ep 2\nstill down",
     }
-    assert payloads[1]["body"].endswith("bad audio")
+
+
+async def test_final_failure_not_notified_when_commit_fails(podcast, spawned, caplog):
+    session = _FakeSession(_ep(podcast.id, 0), commit_error=RuntimeError("db down"))
+    await pipeline._record_failure(session, "id", "bad audio", transient=False)
+    assert spawned == []
+
+
+async def test_queue_stale_check_notifies_after_commit(db_session, podcast, spawned):
+    from datetime import UTC, datetime, timedelta
+
+    from app.models.episode import Episode
+    from app.services.queue_manager import EpisodeQueue
+
+    ep = Episode(
+        podcast_id=podcast.id,
+        guid="stale-final",
+        title="Stuck",
+        audio_url="https://example.com/a.mp3",
+        status="transcribing",
+        retry_count=len(pipeline.RETRY_DELAYS),
+    )
+    db_session.add(ep)
+    await db_session.commit()
+    old = datetime.now(UTC) - timedelta(days=1)
+    await db_session.execute(update(Episode).where(Episode.id == ep.id).values(updated_at=old, created_at=old))
+    await db_session.commit()
+    try:
+        await EpisodeQueue().stale_check()
+        assert len(spawned) == 1
+        spawned[0].close()
+        await EpisodeQueue().stale_check()  # already `error`: no duplicate
+        assert len(spawned) == 1
+    finally:
+        await db_session.execute(delete(Episode).where(Episode.id == ep.id))
+        await db_session.commit()
+
+
+async def test_httpx_request_log_does_not_leak_url(db_session, httpx_mock, caplog, monkeypatch):
+    for name in ("httpx", "httpcore", notify.logger.name):
+        monkeypatch.setattr(logging.getLogger(name), "disabled", False)
+    from app.logging_config import setup_logging
+
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    setup_logging()
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
+
+    caplog.set_level(logging.DEBUG)
+    for name in ("httpx", "httpcore"):
+        caplog.set_level(logging.WARNING, logger=name)  # caplog resets levels; re-apply the config
+    await _set(db_session, "notify_url", HA_URL)
+    httpx_mock.add_response(url=HA_URL)
+    await notify.notify("episode_ready", "T", "B")
+    assert httpx_mock.get_request() is not None
+    assert all("secret-hook-id" not in r.getMessage() for r in caplog.records)
+
+
+async def test_warning_includes_status_not_url(db_session, httpx_mock, caplog, monkeypatch):
+    # alembic's fileConfig (run by the test DB fixture) disables pre-existing loggers.
+    monkeypatch.setattr(notify.logger, "disabled", False)
+    await _set(db_session, "notify_url", HA_URL)
+    httpx_mock.add_response(url=HA_URL, status_code=503)
+    await notify.notify("episode_ready", "T", "B")
+    assert "HTTP 503" in caplog.text
+    assert "secret-hook-id" not in caplog.text
+
+
+async def test_drain_waits_for_pending_tasks():
+    done = []
+
+    async def slow():
+        await asyncio.sleep(0.05)
+        done.append(1)
+
+    notify.spawn(slow())
+    await notify.drain(5)
+    assert done == [1]
+    await notify.drain(5)  # no-op when empty
 
 
 async def test_source_failing_fires_once_per_streak(db_session, podcast, httpx_mock, spawned):

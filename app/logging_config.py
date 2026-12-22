@@ -80,6 +80,10 @@ def setup_logging(log_dir: str | None = None) -> None:
         format=_DEFAULT_FORMAT,
         datefmt=_DEFAULT_DATEFMT,
     )
+    # httpx logs every request URL at INFO; URLs can carry secrets (notify webhook ids,
+    # ntfy topics, API tokens), so keep these libraries at WARNING.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(max(level, logging.WARNING))
 
     if not log_dir:
         return

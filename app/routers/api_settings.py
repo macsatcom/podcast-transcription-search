@@ -295,5 +295,5 @@ async def test_notify(db: AsyncSession = Depends(get_db)):
         await notify.send(url, "test", "Podcast search test", "Notifications are working.")
         return {"ok": True}
     except Exception as e:
-        logger.warning("Notification test failed: %s", type(e).__name__)
+        logger.warning("Notification test failed: %s", notify.describe_error(e))
         return {"ok": False, "error": "Notification failed"}

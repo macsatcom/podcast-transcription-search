@@ -6,6 +6,12 @@ import pytest
 from app.services.pipeline import process_episode
 
 
+@pytest.fixture(autouse=True)
+def _no_notifications(monkeypatch):
+    # MagicMock episodes must not fire real notification tasks.
+    monkeypatch.setattr("app.services.notify.spawn", lambda coro: coro.close())
+
+
 @pytest.mark.asyncio
 async def test_process_episode_full_flow(tmp_path):
     mock_transcript_text = "This is a test transcript with several words for testing."

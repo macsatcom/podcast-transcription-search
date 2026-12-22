@@ -8,7 +8,15 @@ from app.config import settings
 from app.database import async_session
 from app.models.episode import Episode
 from app.models.podcast import Podcast
-from app.services.pipeline import RETRY_DELAYS, STAGE_TIMEOUTS, TRANSIENT_PREFIXES, mark_failed, process_episode
+from app.services.pipeline import (
+    RETRY_DELAYS,
+    STAGE_TIMEOUTS,
+    TRANSIENT_PREFIXES,
+    final_failure_notice,
+    mark_failed,
+    process_episode,
+    send_final_failure_notices,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,9 +34,10 @@ def is_retry_eligible(episode: Episode, now: datetime) -> bool:
     )
 
 
-def _mark_interrupted(episode: Episode) -> None:
+def _mark_interrupted(episode: Episode, notices: list[tuple]) -> None:
     stage = episode.status
-    mark_failed(episode, f"timeout: interrupted during {stage}", transient=True)
+    if mark_failed(episode, f"timeout: interrupted during {stage}", transient=True):
+        notices.append(final_failure_notice(episode))
 
 
 class EpisodeQueue:
@@ -171,9 +180,11 @@ class EpisodeQueue:
         async with async_session() as session:
             result = await session.execute(select(Episode).where(Episode.status.in_(RUNNING_STATUSES)))
             interrupted = result.scalars().all()
+            notices: list[tuple] = []
             for ep in interrupted:
-                _mark_interrupted(ep)
+                _mark_interrupted(ep, notices)
             await session.commit()
+        send_final_failure_notices(notices)
         if interrupted:
             logger.info("Marked %d interrupted episodes as error (retry budget applies)", len(interrupted))
         await self._requeue()
@@ -202,9 +213,11 @@ class EpisodeQueue:
             stale = result.scalars().all()
             stale = [ep for ep in stale if str(ep.id) not in self._currently_processing]
             if stale:
+                notices: list[tuple] = []
                 for ep in stale:
-                    _mark_interrupted(ep)
+                    _mark_interrupted(ep, notices)
                 await session.commit()
+                send_final_failure_notices(notices)
                 logger.info(
                     "Stale check: marked %d episodes stuck > %d min as error (retry budget applies)",
                     len(stale),

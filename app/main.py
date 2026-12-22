@@ -29,6 +29,7 @@ from app.routers import (
     health,
     ui,
 )
+from app.services import notify
 from app.services.clustering import run_clustering
 from app.services.queue_manager import episode_queue
 from app.services.sync import sync_due_sources
@@ -120,6 +121,7 @@ async def lifespan(app: FastAPI):
     await portal_manager.stop_all()
     scheduler.shutdown(wait=False)
     await episode_queue.stop()
+    await notify.drain(5)
     await engine.dispose()
 
 

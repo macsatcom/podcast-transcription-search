@@ -33,6 +33,18 @@ def _header_safe(value: str) -> str:
     return ascii_only[:200]
 
 
+def describe_error(e: Exception) -> str:
+    """Exception summary that never includes the (secret) URL."""
+    response = getattr(e, "response", None) if isinstance(e, httpx.HTTPStatusError) else None
+    if response is not None:
+        return f"{type(e).__name__} (HTTP {response.status_code})"
+    return type(e).__name__
+
+
+def _join(prefix: str, text: str) -> str:
+    return f"{prefix}: {text}" if prefix else text
+
+
 async def _get_url() -> str:
     async with async_session() as session:
         return (await SettingsService(session).get_str(NOTIFY_URL)).strip()
@@ -61,7 +73,13 @@ async def notify(event: str, title: str, body: str) -> None:
             return
         await send(url, event, title, body)
     except Exception as e:
-        logger.warning("Notification %s failed: %s", event, type(e).__name__)
+        logger.warning("Notification %s failed: %s", event, describe_error(e))
+
+
+async def drain(timeout: float) -> None:
+    """Wait (bounded) for in-flight notifications, e.g. at shutdown."""
+    if _tasks:
+        await asyncio.wait(set(_tasks), timeout=timeout)
 
 
 def spawn(coro: Coroutine) -> None:
@@ -92,9 +110,9 @@ async def episode_ready(episode_title: str, podcast_id: uuid.UUID | None) -> Non
             if not (await svc.get_str(NOTIFY_URL)).strip():
                 return
         podcast = await _podcast_title(podcast_id)
-        await notify("episode_ready", f"Episode ready: {episode_title}", f"{podcast}: {episode_title}".strip(": "))
+        await notify("episode_ready", f"Episode ready: {episode_title}", _join(podcast, episode_title))
     except Exception as e:
-        logger.warning("Notification episode_ready failed: %s", type(e).__name__)
+        logger.warning("Notification episode_ready failed: %s", describe_error(e))
 
 
 async def episode_failed_final(episode_title: str, podcast_id: uuid.UUID | None, error: str) -> None:
@@ -105,10 +123,10 @@ async def episode_failed_final(episode_title: str, podcast_id: uuid.UUID | None,
         await notify(
             "episode_failed_final",
             f"Episode failed: {episode_title}",
-            f"{podcast}: {episode_title}\n{error}".lstrip(": "),
+            f"{_join(podcast, episode_title)}\n{error}",
         )
     except Exception as e:
-        logger.warning("Notification episode_failed_final failed: %s", type(e).__name__)
+        logger.warning("Notification episode_failed_final failed: %s", describe_error(e))
 
 
 async def source_failing(podcast_id: uuid.UUID | None, failures: int, error: str | None) -> None:
@@ -118,8 +136,8 @@ async def source_failing(podcast_id: uuid.UUID | None, failures: int, error: str
         podcast = await _podcast_title(podcast_id)
         await notify(
             "source_failing",
-            f"Source failing: {podcast}",
+            _join("Source failing", podcast or "unknown podcast"),
             f"{failures} consecutive sync failures. Last error: {error or 'unknown'}",
         )
     except Exception as e:
-        logger.warning("Notification source_failing failed: %s", type(e).__name__)
+        logger.warning("Notification source_failing failed: %s", describe_error(e))

@@ -62,8 +62,12 @@ def _describe(exc: Exception) -> str:
     return f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
 
 
-def mark_failed(episode: Episode, message: str, transient: bool) -> None:
-    """Set `error`, consume one attempt and schedule the next retry if budget remains."""
+def mark_failed(episode: Episode, message: str, transient: bool) -> bool:
+    """Set `error`, consume one attempt and schedule the next retry if budget remains.
+
+    Returns True when this failure is final (no retry scheduled). Callers notify
+    only after their commit succeeds.
+    """
     episode.status = "error"
     episode.error_message = message[:500]
     episode.retry_count = (episode.retry_count or 0) + 1
@@ -71,7 +75,19 @@ def mark_failed(episode: Episode, message: str, transient: bool) -> None:
         episode.next_retry_at = datetime.now(UTC) + RETRY_DELAYS[episode.retry_count - 1]
     else:
         episode.next_retry_at = None
-        notify.spawn(notify.episode_failed_final(episode.title, episode.podcast_id, episode.error_message))
+        return True
+    return False
+
+
+def final_failure_notice(episode: Episode) -> tuple:
+    """Capture the final-failure notification fields before commit expires the row."""
+    return (episode.title, episode.podcast_id, episode.error_message)
+
+
+def send_final_failure_notices(notices: list[tuple]) -> None:
+    """Call only after the commit that recorded these failures has succeeded."""
+    for title, podcast_id, error in notices:
+        notify.spawn(notify.episode_failed_final(title, podcast_id, error))
 
 
 async def _record_failure(session, episode_id, message: str, transient: bool) -> None:
@@ -80,8 +96,9 @@ async def _record_failure(session, episode_id, message: str, transient: bool) ->
         episode = await session.get(Episode, episode_id)
         if not episode:
             return
-        mark_failed(episode, message, transient)
+        notices = [final_failure_notice(episode)] if mark_failed(episode, message, transient) else []
         await session.commit()
+        send_final_failure_notices(notices)
     except Exception:
         logger.exception("EPISODE %s: could not record failure", episode_id)
 
