@@ -146,14 +146,25 @@ async def test_fts_snippet_strips_sentinel_chars(client, db_session):
 async def test_fts_matches_words_in_any_order(client, db_session):
     await _seed_ready_episode(db_session, text_body="Vi talte om funding til vores startup i går.")
     r = await client.get("/api/search", params={"q": "startup funding", "mode": "fts"})
+    assert r.status_code == 200
     assert len(r.json()["results"]) == 1
 
 
 @pytest.mark.asyncio
 async def test_fts_honours_exclusion(client, db_session):
     await _seed_ready_episode(db_session, text_body="Opskrift på æblekage med reklame.")
+    r = await client.get("/api/search", params={"q": "æblekage", "mode": "fts"})
+    assert len(r.json()["results"]) == 1
     r = await client.get("/api/search", params={"q": "æblekage -reklame", "mode": "fts"})
     assert r.json()["results"] == []
+
+
+@pytest.mark.asyncio
+async def test_fts_exclusion_of_absent_word_keeps_match(client, db_session):
+    await _seed_ready_episode(db_session, text_body="Opskrift på æblekage med reklame.")
+    r = await client.get("/api/search", params={"q": "æblekage -kanel", "mode": "fts"})
+    assert r.status_code == 200
+    assert len(r.json()["results"]) == 1
 
 
 @pytest.mark.asyncio
