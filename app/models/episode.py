@@ -41,6 +41,8 @@ class Episode(Base):
     abs_episode_id: Mapped[str] = mapped_column(Text, nullable=True)
     chapter_index: Mapped[int] = mapped_column(Integer, nullable=True)
     media_type: Mapped[str] = mapped_column(Text, nullable=True)
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    next_retry_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

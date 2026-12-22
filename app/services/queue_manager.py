@@ -2,18 +2,28 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 
 from app.config import settings
 from app.database import async_session
 from app.models.episode import Episode
 from app.models.podcast import Podcast
-from app.services.pipeline import process_episode
+from app.services.pipeline import RETRY_DELAYS, STAGE_TIMEOUTS, TRANSIENT_PREFIXES, process_episode
 
 logger = logging.getLogger(__name__)
 
 RUNNING_STATUSES = {"downloading", "transcribing", "summarizing", "indexing"}
-STALE_TIMEOUT_MINUTES = 30
+STALE_TIMEOUT_MINUTES = max(STAGE_TIMEOUTS.values()) // 60 + 10
+
+
+def is_retry_eligible(episode: Episode, now: datetime) -> bool:
+    """Whether an `error` episode may be re-run automatically (bounded, transient only)."""
+    return (
+        (episode.retry_count or 0) <= len(RETRY_DELAYS)
+        and episode.next_retry_at is not None
+        and episode.next_retry_at <= now
+        and (episode.error_message or "").startswith(TRANSIENT_PREFIXES)
+    )
 
 
 class EpisodeQueue:
@@ -24,6 +34,8 @@ class EpisodeQueue:
         self._running = False
         self._currently_processing: dict[str, str] = {}
         self._enqueued_ids: set[str] = set()
+        # Ids a user explicitly asked to (re)process; they bypass the auto-retry policy.
+        self._forced_ids: set[str] = set()
 
     def _enqueue(self, episode_id: str):
         eid = str(episode_id)
@@ -31,10 +43,12 @@ class EpisodeQueue:
             self._enqueued_ids.add(eid)
             self._queue.put_nowait(eid)
 
-    async def enqueue_episodes(self, episode_ids: list):
+    async def enqueue_episodes(self, episode_ids: list, force: bool = False):
         added = 0
         for eid in episode_ids:
             eid_str = str(eid)
+            if force:
+                self._forced_ids.add(eid_str)
             if eid_str not in self._enqueued_ids:
                 self._enqueued_ids.add(eid_str)
                 await self._queue.put(eid_str)
@@ -42,10 +56,12 @@ class EpisodeQueue:
         if added:
             logger.info("Enqueued %d episodes for processing", added)
 
-    def enqueue_episode(self, episode_id):
+    def enqueue_episode(self, episode_id, force: bool = False):
+        if force:
+            self._forced_ids.add(str(episode_id))
         self._enqueue(str(episode_id))
 
-    async def enqueue_all_pending(self, limit: int = 500) -> int:
+    async def enqueue_all_pending(self, limit: int = 500, force: bool = False) -> int:
         async with async_session() as session:
             result = await session.execute(
                 select(Episode.id)
@@ -55,6 +71,27 @@ class EpisodeQueue:
             )
             ids = [str(row[0]) for row in result.all()]
         if ids:
+            await self.enqueue_episodes(ids, force=force)
+        return len(ids)
+
+    async def enqueue_retryable_errors(self, limit: int = 500) -> int:
+        """Enqueue `error` episodes whose bounded auto-retry is due."""
+        now = datetime.now(UTC)
+        async with async_session() as session:
+            result = await session.execute(
+                select(Episode)
+                .where(
+                    Episode.status == "error",
+                    Episode.retry_count <= len(RETRY_DELAYS),
+                    Episode.next_retry_at <= now,
+                    or_(*(Episode.error_message.startswith(p) for p in TRANSIENT_PREFIXES)),
+                )
+                .order_by(Episode.next_retry_at.asc())
+                .limit(limit)
+            )
+            ids = [str(ep.id) for ep in result.scalars().all() if is_retry_eligible(ep, now)]
+        if ids:
+            logger.info("Retrying %d episodes after transient errors", len(ids))
             await self.enqueue_episodes(ids)
         return len(ids)
 
@@ -82,6 +119,8 @@ class EpisodeQueue:
                 continue
 
             self._enqueued_ids.discard(episode_id)
+            forced = episode_id in self._forced_ids
+            self._forced_ids.discard(episode_id)
 
             try:
                 async with async_session() as session:
@@ -90,13 +129,20 @@ class EpisodeQueue:
                         continue
                     if episode.status not in ("new", "error"):
                         continue
+                    if forced:
+                        episode.retry_count = 0
+                        episode.next_retry_at = None
+                        await session.commit()
+                    elif episode.status == "error" and not is_retry_eligible(episode, datetime.now(UTC)):
+                        # Stale duplicate (or not yet due): only the retry policy or a user may re-run errors.
+                        continue
                     _ = episode.title
                     self._currently_processing[episode_id] = episode.title
 
                 await process_episode(episode_id)
 
-            except Exception as e:
-                logger.error("Worker %d: unhandled error for %s: %s", worker_id, episode_id, e)
+            except Exception:
+                logger.exception("Worker %d: unhandled error for %s", worker_id, episode_id)
             finally:
                 self._currently_processing.pop(episode_id, None)
 
@@ -109,11 +155,16 @@ class EpisodeQueue:
 
         async with async_session() as session:
             result = await session.execute(
-                update(Episode).where(Episode.status.in_(RUNNING_STATUSES)).values(status="new", error_message=None)
+                update(Episode)
+                .where(Episode.status.in_(RUNNING_STATUSES))
+                .values(status="new", error_message=None)
+                .returning(Episode.id)
             )
-            if result.rowcount:
-                logger.info("Reset %d stale episodes to queued", result.rowcount)
-                await session.commit()
+            interrupted = [str(row[0]) for row in result.all()]
+            await session.commit()
+        if interrupted:
+            logger.info("Reset %d interrupted episodes to queued", len(interrupted))
+        await self._requeue(interrupted)
 
         self._workers = [asyncio.create_task(self._worker(i)) for i in range(self._worker_count)]
         logger.info("EpisodeQueue started with %d workers", self._worker_count)
@@ -138,12 +189,25 @@ class EpisodeQueue:
             )
             stale = result.scalars().all()
             stale = [ep for ep in stale if str(ep.id) not in self._currently_processing]
+            stale_ids = [str(ep.id) for ep in stale]
             if stale:
                 for ep in stale:
                     ep.status = "new"
                     ep.error_message = None
                 await session.commit()
                 logger.info("Stale check: reset %d episodes stuck > %d min", len(stale), STALE_TIMEOUT_MINUTES)
+        await self._requeue(stale_ids)
+
+    async def _requeue(self, reset_ids: list[str]):
+        """Re-queue reset episodes, stranded auto-process work and due transient retries.
+
+        Deliberately not enqueue_all_pending(): that would also start every `new`
+        episode of podcasts the user has not set to auto-process.
+        """
+        if reset_ids:
+            await self.enqueue_episodes(reset_ids)
+        await self.enqueue_new_auto()
+        await self.enqueue_retryable_errors()
 
     def get_queued_ids(self) -> list[str]:
         return list(self._enqueued_ids)
@@ -155,6 +219,7 @@ class EpisodeQueue:
             except asyncio.QueueEmpty:
                 break
         self._enqueued_ids.clear()
+        self._forced_ids.clear()
         logger.info("Queue cleared — all items removed")
 
     def status(self) -> dict:

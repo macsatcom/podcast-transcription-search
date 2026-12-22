@@ -435,7 +435,7 @@ async def enqueue_pending(item_id: str, db: AsyncSession = Depends(get_db)):
     )
     ids = [str(r[0]) for r in rows.all()]
     if ids:
-        await episode_queue.enqueue_episodes(ids)
+        await episode_queue.enqueue_episodes(ids, force=True)
     return {"status": "enqueued", "count": len(ids)}
 
 
@@ -455,7 +455,7 @@ async def enqueue_pending_batch(body: dict, db: AsyncSession = Depends(get_db)):
         )
         ids = [str(r[0]) for r in rows.all()]
         if ids:
-            await episode_queue.enqueue_episodes(ids)
+            await episode_queue.enqueue_episodes(ids, force=True)
             total += len(ids)
     return {"status": "enqueued", "count": total}
 

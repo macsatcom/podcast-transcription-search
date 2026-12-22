@@ -243,6 +243,8 @@ async def reset_episode(
         await db.delete(transcript)
     episode.status = "new"
     episode.error_message = None
+    episode.retry_count = 0
+    episode.next_retry_at = None
     episode.model_used = None
     episode.processing_seconds = None
     episode.cost = None
@@ -252,7 +254,7 @@ async def reset_episode(
 
 @router.post("/{episode_id}/process")
 async def process_episode_endpoint(episode_id: UUID):
-    episode_queue.enqueue_episode(episode_id)
+    episode_queue.enqueue_episode(episode_id, force=True)
     return {"status": "enqueued"}
 
 
@@ -261,13 +263,13 @@ async def process_batch(data: dict):
     ids = data.get("ids", [])
     if not ids:
         return {"status": "no ids provided"}
-    await episode_queue.enqueue_episodes(ids)
+    await episode_queue.enqueue_episodes(ids, force=True)
     return {"status": "enqueued", "count": len(ids)}
 
 
 @router.post("/process-all-pending")
 async def process_all_pending():
-    count = await episode_queue.enqueue_all_pending()
+    count = await episode_queue.enqueue_all_pending(force=True)
     return {"status": "enqueued", "count": count}
 
 
