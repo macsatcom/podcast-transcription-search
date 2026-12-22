@@ -34,6 +34,8 @@ class RSSSourceAdapter(BaseSourceAdapter):
                         raise DownloadTooLargeError(f"feed exceeds {MAX_FEED_BYTES} bytes")
 
         feed = feedparser.parse(bytes(body))
+        if feed.bozo and not feed.entries:
+            raise ValueError(f"malformed feed: {feed.get('bozo_exception') or 'unparseable'}")
         episodes = []
         for entry in feed.entries:
             published = None
