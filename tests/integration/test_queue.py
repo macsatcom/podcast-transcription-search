@@ -307,11 +307,14 @@ async def test_pipeline_bulk_inserts_more_chunks_than_one_statement_allows(db_se
     def chunk(text, segments):
         return [SimpleNamespace(text=f"c{i}", start_time=float(i), end_time=i + 1.0) for i in range(n_chunks)]
 
-    vec = [0.0] * 3072
-    vec[0] = 1.0
+    def unit(i):
+        vec = [0.0] * 3072
+        vec[i % 3072] = 1.0
+        return vec
 
+    # Distinct vectors: thousands of identical ones degrade the HNSW graph for later tests.
     async def embed(session, texts):
-        return "test-embed", [vec] * len(texts), 0.0
+        return "test-embed", [unit(i) for i in range(len(texts))], 0.0
 
     monkeypatch.setattr(RSSSourceAdapter, "fetch_audio", fetch)
     monkeypatch.setattr(pipeline, "transcribe_audio", transcribe)

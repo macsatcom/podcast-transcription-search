@@ -146,3 +146,81 @@ async def test_invalid_episode_status_rejected(test_engine):
                 {"p": pid},
             )
         await conn.rollback()
+
+
+async def _column_type(conn, table: str) -> str:
+    return (
+        await conn.execute(
+            text(
+                "SELECT format_type(atttypid, atttypmod) FROM pg_attribute "
+                "WHERE attrelid = CAST(:t AS regclass) AND attname = 'embedding'"
+            ),
+            {"t": table},
+        )
+    ).scalar_one()
+
+
+@pytest.mark.asyncio
+async def test_chunk_embedding_column_accepts_2048_and_3072(test_engine):
+    async with test_engine.connect() as conn:
+        pid = await _seed_podcast_graph(conn)
+        tid = (
+            await conn.execute(
+                text("SELECT t.id FROM transcripts t JOIN episodes e ON e.id = t.episode_id WHERE e.podcast_id = :p"),
+                {"p": pid},
+            )
+        ).scalar_one()
+        for i, dim in ((1, 2048), (2, 3072)):
+            await conn.execute(
+                text(
+                    "INSERT INTO transcript_chunks (id, transcript_id, chunk_index, text, embedding, embedding_dim)"
+                    " VALUES (gen_random_uuid(), :t, :i, 'x', CAST(:v AS vector), :d)"
+                ),
+                {"t": tid, "i": i, "v": "[" + ",".join(["0.1"] * dim) + "]", "d": dim},
+            )
+        await conn.execute(
+            text(
+                "INSERT INTO topic_clusters (id, label, source, embedding) VALUES (gen_random_uuid(), 'y', 'manual', CAST(:v AS vector))"
+            ),
+            {"v": "[" + ",".join(["0.1"] * 2048) + "]"},
+        )
+        assert await _column_type(conn, "transcript_chunks") == "vector"
+        assert await _column_type(conn, "topic_clusters") == "vector"
+        await conn.rollback()
+
+
+@pytest.mark.asyncio
+async def test_2048_hnsw_index_exists(test_engine):
+    async with test_engine.connect() as conn:
+        rows = await conn.execute(text("SELECT indexname FROM pg_indexes WHERE tablename = 'transcript_chunks'"))
+        indexes = {r[0] for r in rows}
+        recipe = (
+            await conn.execute(
+                text(
+                    "SELECT count(*) FROM information_schema.columns "
+                    "WHERE table_name = 'transcript_chunks' AND column_name = 'embedding_recipe'"
+                )
+            )
+        ).scalar_one()
+    assert {"ix_chunks_embedding_2048", "ix_chunks_embedding_3072"} <= indexes
+    assert recipe == 1
+
+
+@pytest.mark.asyncio
+async def test_0012_upgrades_a_fixed_3072_schema(test_engine):
+    """Downgrade to 0011 (vector(3072)) and upgrade again: the real production path."""
+    import asyncio
+
+    from alembic.config import Config
+
+    from alembic import command
+
+    cfg = Config("alembic.ini")
+    await asyncio.to_thread(command.downgrade, cfg, "0011_cost_events")
+    async with test_engine.connect() as conn:
+        assert await _column_type(conn, "transcript_chunks") == "vector(3072)"
+        assert await _column_type(conn, "topic_clusters") == "vector(3072)"
+    await asyncio.to_thread(command.upgrade, cfg, "head")
+    async with test_engine.connect() as conn:
+        assert await _column_type(conn, "transcript_chunks") == "vector"
+        assert await _column_type(conn, "topic_clusters") == "vector"

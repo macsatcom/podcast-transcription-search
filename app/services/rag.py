@@ -28,11 +28,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.embedder import get_embedding_config
 from app.services.openrouter import OpenRouterClient, get_api_key
-from app.services.searcher import _vector_literal
+from app.services.searcher import SUPPORTED_DIMS, _vector_literal, enable_iterative_hnsw_scan
 from app.services.setting_keys import (
     DEFAULT_DISTANCE_THRESHOLD,
     DEFAULT_SUMMARIZATION_MODEL,
-    LEGACY_EMBEDDING_DIMENSIONS,
     SEMANTIC_DISTANCE_THRESHOLD,
     SUMMARIZATION_MODEL,
 )
@@ -90,13 +89,20 @@ async def _retrieve_candidates(
     session: AsyncSession,
     query_embedding: list[float],
     model: str,
+    dim: int,
     threshold: float,
     podcast_ids: list[str] | None,
 ) -> list[dict]:
+    if dim not in SUPPORTED_DIMS or len(query_embedding) != dim:
+        logger.warning("RAG retrieval skipped: query has %d dims, config %d", len(query_embedding), dim)
+        return []
     qvec = _vector_literal(query_embedding)
+    # `dim` is validated above and inlined so the partial HNSW index can match;
+    # the dim filter comes first so the cast never sees a row of another size.
     conditions = [
-        "chunk.embedding <=> (:qvec)::vector <= :threshold",
+        f"chunk.embedding_dim = {dim}",
         "chunk.embedding_model = :model",
+        f"chunk.embedding::halfvec({dim}) <=> (:qvec)::halfvec({dim}) <= :threshold",
         "(e.media_type != 'ebook' OR e.media_type IS NULL)",  # include ebooks too if media_type null; primary use is podcasts
     ]
     params: dict = {
@@ -117,7 +123,7 @@ async def _retrieve_candidates(
             chunk.start_time,
             chunk.end_time,
             chunk.embedding::text AS embedding_text,
-            chunk.embedding <=> (:qvec)::vector AS distance,
+            chunk.embedding::halfvec({dim}) <=> (:qvec)::halfvec({dim}) AS distance,
             e.id   AS episode_id,
             e.title AS episode_title,
             e.published_at,
@@ -132,6 +138,7 @@ async def _retrieve_candidates(
         LIMIT :limit
     """)
 
+    await enable_iterative_hnsw_scan(session)
     result = await session.execute(sql, params)
     rows = result.fetchall()
 
@@ -258,9 +265,8 @@ async def ask_question(
     threshold = await _get_threshold(session)
     config = await get_embedding_config(session)
     model = config.model
-    if config.dimensions != LEGACY_EMBEDDING_DIMENSIONS:
-        # The chunk column is still vector(3072); comparing other sizes would raise.
-        logger.warning("RAG retrieval skipped: %d-dim embeddings are not searchable yet", config.dimensions)
+    if config.dimensions not in SUPPORTED_DIMS:
+        logger.warning("RAG retrieval skipped: unsupported embedding dimension %d", config.dimensions)
         query_embedding: list[float] = []
         candidates: list[dict] = []
     else:
@@ -275,6 +281,7 @@ async def ask_question(
             session,
             query_embedding,
             model,
+            config.dimensions,
             threshold,
             podcast_ids,
         )

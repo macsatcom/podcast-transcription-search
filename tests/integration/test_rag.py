@@ -45,10 +45,11 @@ def fake_client(monkeypatch):
     return client
 
 
-async def _seed_chunk(db_session, embedding, model):
-    podcast = Podcast(id=uuid.uuid4(), title="RAG test")
-    db_session.add(podcast)
-    await db_session.flush()
+async def _seed_chunk(db_session, embedding, model, podcast=None):
+    if podcast is None:
+        podcast = Podcast(id=uuid.uuid4(), title="RAG test")
+        db_session.add(podcast)
+        await db_session.flush()
     episode = Episode(
         podcast_id=podcast.id, guid=f"g-{uuid.uuid4()}", title="ep", audio_url="https://x/a.mp3", media_type=None
     )
@@ -59,7 +60,12 @@ async def _seed_chunk(db_session, embedding, model):
     await db_session.flush()
     db_session.add(
         TranscriptChunk(
-            transcript_id=transcript.id, chunk_index=0, text="on topic", embedding=embedding, embedding_model=model
+            transcript_id=transcript.id,
+            chunk_index=0,
+            text=f"on topic {len(embedding)}",
+            embedding=embedding,
+            embedding_model=model,
+            embedding_dim=len(embedding),
         )
     )
     await db_session.flush()
@@ -73,7 +79,7 @@ async def test_hit_within_threshold_on_null_media_type_is_retrieved(db_session, 
     result = await rag.ask_question(db_session, "question", podcast_ids=[str(podcast.id)])
 
     assert result["candidate_count"] == 1
-    assert [s["snippet"] for s in result["sources"]] == ["on topic"]
+    assert [s["snippet"] for s in result["sources"]] == ["on topic 3072"]
     fake_client._post.assert_not_called()
 
 
@@ -104,3 +110,22 @@ async def test_no_hits_above_threshold_returns_polite_answer_without_llm(db_sess
     assert "No transcript excerpts cleared the relevance threshold" in result["answer"]
     fake_client.embed.assert_awaited_once()
     fake_client._post.assert_not_called()
+
+
+async def test_mixed_dimension_corpus_retrieves_only_configured_dim(db_session, fake_client):
+    """Review Focus #3: same model, half re-embedded to 2048 dims."""
+    from app.models.setting import Setting
+
+    db_session.add(Setting(key="embedding_dimensions", value="2048"))
+    await db_session.flush()
+    model = await get_embedding_model(db_session)
+    podcast = await _seed_chunk(db_session, _unit(0), model)
+    unit_2048 = [0.0] * 2048
+    unit_2048[0] = 1.0
+    await _seed_chunk(db_session, unit_2048, model, podcast=podcast)
+    fake_client.embed.return_value = unit_2048
+
+    result = await rag.ask_question(db_session, "question", podcast_ids=[str(podcast.id)])
+
+    assert result["candidate_count"] == 1
+    assert [s["snippet"] for s in result["sources"]] == ["on topic 2048"]

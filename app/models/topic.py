@@ -15,7 +15,7 @@ class TopicCluster(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     label: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=True)
-    embedding: Mapped[list[float]] = mapped_column(Vector(3072), nullable=True)
+    embedding: Mapped[list[float]] = mapped_column(Vector(), nullable=True)
     representative_chunks: Mapped[list[dict]] = mapped_column(JSONB, nullable=True)
     source: Mapped[str] = mapped_column(Text, nullable=False, default="auto")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -1,8 +1,9 @@
 """Search engine: keyword (FTS) and semantic (pgvector cosine).
 
 Semantic search:
-- Filters by `embedding_model` so query/doc vectors are always in the same
-  space (no cross-model drift after a re-embed migration).
+- Filters by `embedding_model` and `embedding_dim` so query/doc vectors are
+  always in the same space (no cross-model drift or dimension mismatch while
+  a re-embed is half done).
 - Filters by configurable cosine-distance threshold (default 0.40) so
   irrelevant chunks below the relevance bar never appear.
 - Aggregates chunk hits at the episode level: each result represents one
@@ -24,8 +25,8 @@ from app.services.openrouter import OpenRouterClient, get_api_key
 from app.services.setting_keys import (
     DEFAULT_DISTANCE_THRESHOLD,
     DEFAULT_EMBEDDING_MODEL,  # noqa: F401  (re-exported for existing importers)
-    LEGACY_EMBEDDING_DIMENSIONS,
     SEMANTIC_DISTANCE_THRESHOLD,
+    SUPPORTED_EMBEDDING_DIMENSIONS,
 )
 from app.services.settings_service import SettingsService
 
@@ -35,6 +36,9 @@ logger = logging.getLogger(__name__)
 # this much further from the query than the episode's best chunk to be kept.
 # Cheap proxy for MMR within the episode-grouping step.
 SUPPORTING_CHUNK_DIVERSITY = 0.03
+
+# Embedding dimensions with a partial halfvec HNSW index (see migrations 0005, 0012).
+SUPPORTED_DIMS = frozenset(SUPPORTED_EMBEDDING_DIMENSIONS)
 
 # Max chunks shown per episode in the results payload.
 MAX_CHUNKS_PER_EPISODE = 3
@@ -70,6 +74,17 @@ def safe_headline(raw: str) -> str:
 
 def _safe_lang(language: str) -> str:
     return language if language in _FTS_LANG_WHITELIST else "simple"
+
+
+async def enable_iterative_hnsw_scan(session: AsyncSession) -> None:
+    """Let the partial HNSW index return more than ef_search (40) rows.
+
+    Without this the index scan stops after ef_search candidates, so filters
+    (model, podcast scope, threshold) and a candidate pool above 40 silently
+    lose matches. strict_order keeps exact distance order (pgvector >= 0.8).
+    Transaction-local.
+    """
+    await session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
 
 
 def _vector_literal(values: list[float]) -> str:
@@ -201,21 +216,30 @@ async def search_semantic(
     threshold = await _get_distance_threshold(session)
     config = await get_embedding_config(session)
     model = config.model
-    if config.dimensions != LEGACY_EMBEDDING_DIMENSIONS:
-        # The chunk column/index is still vector(3072); comparing other sizes would raise.
-        logger.warning("Semantic search skipped: %d-dim embeddings are not searchable yet", config.dimensions)
-        return {"results": [], "threshold": threshold, "model": model, "candidate_count": 0}
+    dim = config.dimensions
+    empty = {"results": [], "threshold": threshold, "model": model, "candidate_count": 0}
+    if dim not in SUPPORTED_DIMS:
+        logger.warning("Semantic search skipped: unsupported embedding dimension %d", dim)
+        return empty
     api_key = await get_api_key(session)
 
     # Query-time embeddings aren't tied to an episode, so no cost_events row.
     async with OpenRouterClient(api_key=api_key) as client:
         query_embedding = await client.embed(model, config.query_prefix + query, dimensions=config.request_dimensions)
 
+    if len(query_embedding) != dim:
+        logger.warning("Semantic search skipped: query embedding has %d dims, expected %d", len(query_embedding), dim)
+        return empty
+
     qvec = _vector_literal(query_embedding)
 
+    # `dim` is a validated SUPPORTED_DIMS member, never user input. It is inlined
+    # (not bound) so the planner can match the partial HNSW index for that dim,
+    # and the dim filter comes first so the cast never sees a row of another size.
     conditions = [
-        "chunk.embedding::halfvec(3072) <=> (:qvec)::halfvec(3072) <= :threshold",
+        f"chunk.embedding_dim = {dim}",
         "chunk.embedding_model = :model",
+        f"chunk.embedding::halfvec({dim}) <=> (:qvec)::halfvec({dim}) <= :threshold",
     ]
     params: dict = {
         "qvec": qvec,
@@ -241,7 +265,7 @@ async def search_semantic(
 
     sql = text(f"""
         SELECT chunk.text, chunk.chunk_index, chunk.start_time, chunk.end_time,
-               chunk.embedding::halfvec(3072) <=> (:qvec)::halfvec(3072) AS distance,
+               chunk.embedding::halfvec({dim}) <=> (:qvec)::halfvec({dim}) AS distance,
                e.id AS episode_id, e.title AS episode_title, e.published_at,
                p.title AS podcast_title, p.cover_url, e.media_type
         FROM transcript_chunks chunk
@@ -253,6 +277,7 @@ async def search_semantic(
         LIMIT :candidate_pool
     """)
 
+    await enable_iterative_hnsw_scan(session)
     result = await session.execute(sql, params)
     rows = result.fetchall()
 

@@ -1,7 +1,8 @@
 """Re-embed all transcript chunks under a new embedding model.
 
 Triggered when the `embedding_model` Setting changes. Walks every transcript
-chunk whose `embedding_model` differs from the target, re-embeds the text,
+chunk whose `embedding_model` (or, for the configured model, `embedding_dim`)
+differs from the target, re-embeds the text,
 and updates `embedding`, `embedding_model`, `embedding_dim` in place.
 
 Single background task, batched commits (100 chunks). Tracks progress via
@@ -10,14 +11,14 @@ two Settings rows that the UI can poll:
 - `reembed_status`: "idle" | "running" | "error"
 - `reembed_progress`: f"{done}/{total}" (or "0/0" when idle)
 
-The job is idempotent — chunks already at `target_model` are skipped, so a
+The job is idempotent — chunks already at the target model and dimension are skipped, so a
 restart-mid-run resumes naturally.
 """
 
 import asyncio
 import logging
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from app.database import async_session
 from app.models.setting import Setting
@@ -44,10 +45,22 @@ async def _set_setting(session, key: str, value: str) -> None:
         session.add(Setting(key=key, value=value))
 
 
+async def _target_dim(session, target_model: str) -> int | None:
+    """The configured dimension when target_model is the configured model, else None (model default)."""
+    config = await get_embedding_config(session)
+    return config.dimensions if config.model == target_model else None
+
+
+def _pending(target_model: str, target_dim: int | None):
+    """Chunks whose model, or (when known) dimension, differs from the target."""
+    if target_dim is None:
+        return TranscriptChunk.embedding_model != target_model
+    return or_(TranscriptChunk.embedding_model != target_model, TranscriptChunk.embedding_dim != target_dim)
+
+
 async def _count_pending(session, target_model: str) -> int:
-    result = await session.execute(
-        select(func.count(TranscriptChunk.id)).where(TranscriptChunk.embedding_model != target_model)
-    )
+    target_dim = await _target_dim(session, target_model)
+    result = await session.execute(select(func.count(TranscriptChunk.id)).where(_pending(target_model, target_dim)))
     return int(result.scalar() or 0)
 
 
@@ -70,7 +83,7 @@ async def estimate(target_model: str) -> dict:
         chunk_count = await _count_pending(session, target_model)
         ep_result = await session.execute(
             select(func.count(func.distinct(TranscriptChunk.transcript_id))).where(
-                TranscriptChunk.embedding_model != target_model
+                _pending(target_model, await _target_dim(session, target_model))
             )
         )
         episode_count = int(ep_result.scalar() or 0)
@@ -95,6 +108,7 @@ async def _reembed_loop(target_model: str) -> None:
             api_key = await get_api_key(session)
             config = await get_embedding_config(session)
             dimensions = config.request_dimensions if config.model == target_model else None
+            target_dim = config.dimensions if config.model == target_model else None
 
         if total == 0:
             async with async_session() as session:
@@ -108,7 +122,7 @@ async def _reembed_loop(target_model: str) -> None:
             while True:
                 async with async_session() as session:
                     result = await session.execute(
-                        select(TranscriptChunk).where(TranscriptChunk.embedding_model != target_model).limit(BATCH_SIZE)
+                        select(TranscriptChunk).where(_pending(target_model, target_dim)).limit(BATCH_SIZE)
                     )
                     batch = result.scalars().all()
                     if not batch:
@@ -120,6 +134,9 @@ async def _reembed_loop(target_model: str) -> None:
                         except Exception as e:
                             logger.exception("Re-embed: failed chunk %s: %s", chunk.id, e)
                             raise
+                        if target_dim is not None and len(embedding) != target_dim:
+                            # Would stay pending forever and loop; stop instead.
+                            raise ValueError(f"Got {len(embedding)}-dim embedding, expected {target_dim}")
                         chunk.embedding = embedding
                         chunk.embedding_model = target_model
                         chunk.embedding_dim = len(embedding)

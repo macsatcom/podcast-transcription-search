@@ -90,7 +90,7 @@ async def test_ffmpeg_failure_raises_with_stderr_and_cleans_up(tmp_path, method)
 def _mock_post(client, payload):
     mock_post = patch.object(client._http, "post", new_callable=AsyncMock)
     started = mock_post.start()
-    resp = AsyncMock()
+    resp = Mock()
     resp.status_code = 200
     resp.json = Mock(return_value=payload)
     started.return_value = resp
@@ -119,6 +119,20 @@ async def test_embed_batch_sends_dimensions_and_orders_by_index():
 async def test_embed_batch_length_mismatch_raises():
     client = OpenRouterClient()
     patcher, _ = _mock_post(client, {"data": [{"index": 0, "embedding": [0.0]}]})
+    try:
+        with pytest.raises(ValueError):
+            await client.embed_batch("m", ["a", "b"])
+    finally:
+        patcher.stop()
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("indices", [[0, 0], [0, 2]], ids=["duplicate", "missing"])
+async def test_embed_batch_rejects_bad_indices(indices):
+    client = OpenRouterClient()
+    data = [{"index": i, "embedding": [float(i)]} for i in indices]
+    patcher, _ = _mock_post(client, {"data": data})
     try:
         with pytest.raises(ValueError):
             await client.embed_batch("m", ["a", "b"])

@@ -15,7 +15,8 @@ TARGET = "target/model"
 
 
 class FakeClient:
-    def __init__(self, block_after: int | None = None):
+    def __init__(self, block_after: int | None = None, dim: int = 3072):
+        self.dim = dim
         self.calls: list[str] = []
         self.block_after = block_after
         self.blocked = asyncio.Event()
@@ -34,7 +35,7 @@ class FakeClient:
             self.blocked.set()
             await asyncio.Event().wait()
         self.calls.append(text)
-        return [0.1] * 3072
+        return [0.1] * self.dim
 
 
 @pytest.fixture
@@ -113,3 +114,22 @@ async def test_resumes_after_cancellation(db_session, chunks, monkeypatch):
     assert finished[0] not in second.calls
     assert "done" not in second.calls
     assert await _models(db_session, chunks) == {"done": TARGET, "b": TARGET, "c": TARGET}
+
+
+async def test_reembeds_chunks_whose_dimension_differs(db_session, chunks, monkeypatch):
+    db_session.add(Setting(key="embedding_model", value=TARGET))
+    await db_session.commit()
+    try:
+        client = FakeClient(dim=2048)
+        monkeypatch.setattr(reembed, "OpenRouterClient", client)
+
+        await reembed._reembed_loop(TARGET)
+
+        # "done" has the target model but the old 3072 dimension.
+        assert sorted(client.calls) == ["b", "c", "done"]
+        db_session.expire_all()
+        rows = await db_session.execute(select(TranscriptChunk).where(TranscriptChunk.transcript_id == chunks))
+        assert {c.embedding_dim for c in rows.scalars()} == {2048}
+    finally:
+        await db_session.execute(delete(Setting).where(Setting.key == "embedding_model"))
+        await db_session.commit()

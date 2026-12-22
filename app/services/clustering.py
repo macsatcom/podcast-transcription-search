@@ -8,8 +8,8 @@ distance. Episode vectors are reduced with PCA (at most 50 components) before
 HDBSCAN, which keeps memory and CPU bounded by the episode count rather than
 the chunk count.
 
-We only use chunks whose ``embedding_model`` matches the current configured
-model — mixing dimensions or embedding spaces produces meaningless geometry.
+We only use chunks whose ``embedding_model`` and ``embedding_dim`` match the
+current configuration — mixing dimensions or embedding spaces produces meaningless geometry.
 
 Outputs:
     * ``TopicCluster.embedding`` — centroid in the ORIGINAL embedding space
@@ -101,7 +101,8 @@ async def run_clustering():
 
 async def _run_clustering_locked():
     async with async_session() as session:
-        target_model = (await get_embedding_config(session)).model
+        config = await get_embedding_config(session)
+        target_model, target_dim = config.model, config.dimensions
 
         # Stream only ids + embeddings and fold them into per-episode sums.
         sums: dict[uuid.UUID, np.ndarray] = {}
@@ -112,6 +113,7 @@ async def _run_clustering_locked():
             .join(Episode, Episode.id == Transcript.episode_id)
             .where(TranscriptChunk.embedding.is_not(None))
             .where(TranscriptChunk.embedding_model == target_model)
+            .where(TranscriptChunk.embedding_dim == target_dim)
             .execution_options(yield_per=1000)
         )
         async for embedding, episode_id, podcast_id in stream:
@@ -187,6 +189,7 @@ async def _run_clustering_locked():
                 .where(Episode.id.in_(member_ids))
                 .where(TranscriptChunk.embedding.is_not(None))
                 .where(TranscriptChunk.embedding_model == target_model)
+                .where(TranscriptChunk.embedding_dim == target_dim)
                 .order_by(TranscriptChunk.embedding.cosine_distance(centroid.tolist()))
                 .limit(REPRESENTATIVES_PER_CLUSTER)
             )

@@ -324,5 +324,7 @@ class OpenRouterClient:
         if len(data) != len(texts):
             raise ValueError(f"OpenRouter returned {len(data)} embeddings for {len(texts)} inputs")
         ordered = sorted(enumerate(data), key=lambda pair: pair[1].get("index", pair[0]))
+        if [item.get("index", i) for i, item in ordered] != list(range(len(texts))):
+            raise ValueError("OpenRouter returned duplicate or missing embedding indices")
         cost = (result.get("usage") or {}).get("cost", 0) or 0
         return [item.get("embedding") or [] for _, item in ordered], cost

@@ -18,7 +18,15 @@ from app.models.transcript import Transcript, TranscriptChunk
 EMBED_DIM = 3072
 
 
-async def _seed_ready_episode(db_session, *, text_body: str, embedding=None, start_time=None):
+async def _seed_ready_episode(
+    db_session,
+    *,
+    text_body: str,
+    embedding=None,
+    start_time=None,
+    model="openai/text-embedding-3-large",
+    title="Seed Episode",
+):
     podcast = Podcast(id=uuid.uuid4(), title="Seed Podcast")
     db_session.add(podcast)
     await db_session.flush()
@@ -27,7 +35,7 @@ async def _seed_ready_episode(db_session, *, text_body: str, embedding=None, sta
         id=uuid.uuid4(),
         podcast_id=podcast.id,
         guid=f"seed-{uuid.uuid4()}",
-        title="Seed Episode",
+        title=title,
         audio_url="https://example.com/seed.mp3",
         published_at=datetime(2024, 3, 1, tzinfo=UTC),
         status="ready",
@@ -54,8 +62,8 @@ async def _seed_ready_episode(db_session, *, text_body: str, embedding=None, sta
                 text=text_body,
                 start_time=start_time,
                 embedding=embedding,
-                embedding_model="openai/text-embedding-3-large",
-                embedding_dim=EMBED_DIM,
+                embedding_model=model,
+                embedding_dim=len(embedding),
             )
         )
         await db_session.flush()
@@ -274,3 +282,35 @@ async def test_rerank_not_called_with_single_result(client, db_session):
         r = await client.get("/api/search", params={"q": "coffee", "mode": "fts", "language": "simple"})
     assert r.json()["total"] == 1 and r.json()["reranked"] is False
     mock.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("new_model", "explicit_dims"),
+    [("qwen/qwen3-embedding-8b", False), ("openai/text-embedding-3-large", True)],
+    ids=["new-model", "same-model-new-dims"],
+)
+async def test_semantic_ignores_chunks_of_other_dimension(client, db_session, new_model, explicit_dims):
+    """Review Focus #3: a half-migrated corpus never raises a dimension mismatch."""
+    db_session.add(Setting(key="openrouter_api_key", value="test-key"))
+    db_session.add(Setting(key="embedding_model", value=new_model))
+    if explicit_dims:
+        db_session.add(Setting(key="embedding_dimensions", value="2048"))
+    await db_session.flush()
+    await _seed_ready_episode(
+        db_session, text_body="old coffee", embedding=[0.1] * 3072, model="openai/text-embedding-3-large", title="Old"
+    )
+    new = await _seed_ready_episode(
+        db_session, text_body="new coffee", embedding=[0.1] * 2048, model=new_model, title="New"
+    )
+
+    with patch("app.services.searcher.OpenRouterClient") as mock_client_cls:
+        instance = mock_client_cls.return_value
+        instance.__aenter__ = AsyncMock(return_value=instance)
+        instance.__aexit__ = AsyncMock(return_value=None)
+        instance.embed = AsyncMock(return_value=[0.1] * 2048)
+
+        resp = await client.get("/api/search?q=coffee&mode=semantic")
+
+    assert resp.status_code == 200
+    assert [r["episode_id"] for r in resp.json()["results"]] == [str(new.id)]

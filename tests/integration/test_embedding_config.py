@@ -88,8 +88,9 @@ async def test_embed_chunks_batches_and_sums_cost(clean, monkeypatch):
     assert cost == 0.5
 
 
-async def test_non_3072_dimensions_skip_semantic_search(clean, monkeypatch):
-    clean.add(Setting(key=EMBEDDING_DIMENSIONS, value="2048"))
+async def test_unsupported_dimensions_skip_semantic_search(clean, monkeypatch):
+    # The settings API rejects this; a raw DB edit is the only way in.
+    clean.add(Setting(key=EMBEDDING_DIMENSIONS, value="1024"))
     await clean.flush()
     with patch("app.services.searcher.OpenRouterClient") as cls:
         result = await searcher.search_semantic(clean, "kaffe")

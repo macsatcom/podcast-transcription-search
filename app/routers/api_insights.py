@@ -208,6 +208,9 @@ async def create_topic(body: dict, db: AsyncSession = Depends(get_db)):
         .join(Transcript, Transcript.episode_id == Episode.id)
         .join(TranscriptChunk, TranscriptChunk.transcript_id == Transcript.id)
         .where(TranscriptChunk.embedding.is_not(None))
+        # Only chunks in the topic's space; averaging or comparing other dims would raise.
+        .where(TranscriptChunk.embedding_model == config.model)
+        .where(TranscriptChunk.embedding_dim == len(embedding))
         .group_by(Episode.id)
     )
     for r in rows.all():
