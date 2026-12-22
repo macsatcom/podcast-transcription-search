@@ -1,3 +1,4 @@
+from dataclasses import asdict
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
@@ -162,10 +163,8 @@ async def poll_podcast(podcast_id: UUID, db: AsyncSession = Depends(get_db)):
             SourceConfig.enabled,
         )
     )
-    config = result.scalar_one_or_none()
-    if config:
-        await sync_source(config.id)
-    return {"status": "polled"}
+    results = [await sync_source(cfg.id) for cfg in result.scalars().all()]
+    return {"results": [asdict(r) for r in results]}
 
 
 @router.delete("/{podcast_id}")

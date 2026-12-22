@@ -209,3 +209,23 @@ async def test_sync_all_skips_disabled_and_respects_lock(db_session, podcast, is
     assert state["results"] == [
         {"source_id": str(a.id), "status": "already_running", "new": 0, "skipped": 0, "error": None}
     ]
+
+
+async def test_manual_poll_syncs_all_configs_and_reports_errors(client, db_session, podcast, isolated, monkeypatch):
+    rss = await _add_source(db_session, podcast)
+    abs_cfg = await _add_source(db_session, podcast, source_type="abs")
+
+    async def ok_rss(source_id, adapter=None):
+        return (1, 0)
+
+    async def failing_abs(source_id, adapter=None):
+        raise RuntimeError("abs down")
+
+    monkeypatch.setattr(sync.rss_poller, "poll_feed", ok_rss)
+    monkeypatch.setattr(sync.abs_poller, "poll_abs_source", failing_abs)
+    resp = await client.post(f"/api/podcasts/{podcast.id}/poll")
+    assert resp.status_code == 200
+    by_id = {r["source_id"]: r for r in resp.json()["results"]}
+    assert by_id[str(rss.id)]["status"] == "ok"
+    assert by_id[str(abs_cfg.id)]["status"] == "error"
+    assert "abs down" in by_id[str(abs_cfg.id)]["error"]

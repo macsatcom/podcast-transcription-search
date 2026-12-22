@@ -363,7 +363,9 @@ function podcastDetail() {
       this.polling = true; this.pollResult = '';
       const r = await fetch('/api/podcasts/' + this.podcastId + '/poll', { method: 'POST' });
       if (r.ok) {
-        this.pollResult = 'Polled!';
+        const data = await r.json();
+        const failed = (data.results || []).filter(x => x.status === 'error');
+        this.pollResult = failed.length ? 'Poll failed: ' + failed.map(x => x.error).join('; ') : 'Polled!';
         this.episodes = [];
         this.selectedById = {};
         this._nextOffset = 0;
