@@ -63,3 +63,8 @@ async def test_upload_accepts_webp_and_jpeg(client, portal):
     webp = b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"\x00" * 16
     assert (await _upload(client, portal, "a.webp", webp)).status_code == 200
     assert (await _upload(client, portal, "a.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 16)).status_code == 200
+
+
+async def test_upload_accepts_jpeg_extension(client, portal, tmp_path):
+    r = await _upload(client, portal, "a.jpeg", b"\xff\xd8\xff\xe0" + b"\x00" * 16)
+    assert r.status_code == 200

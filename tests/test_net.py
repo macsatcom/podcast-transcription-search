@@ -122,3 +122,18 @@ async def test_rss_fetch_audio_enforces_cap(httpx_mock, monkeypatch):
     httpx_mock.add_response(url="https://93.184.216.34/a.mp3", content=b"x" * 500)
     with pytest.raises(DownloadTooLargeError):
         await RSSSourceAdapter().fetch_audio("https://93.184.216.34/a.mp3")
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://100.64.1.1/x", "http://[::ffff:127.0.0.1]/x", "http://[64:ff9b::7f00:1]/x", "http://[2002:7f00:1::]/x"],
+)
+def test_non_global_ranges_rejected(url):
+    with pytest.raises(UnsafeURLError):
+        assert_public_http_url(url)
+
+
+def test_decimal_host_resolving_to_loopback_rejected(monkeypatch):
+    monkeypatch.setattr(net, "_resolve", _fake_resolver({"2130706433": ["127.0.0.1"]}))
+    with pytest.raises(UnsafeURLError):
+        assert_public_http_url("http://2130706433/x")
