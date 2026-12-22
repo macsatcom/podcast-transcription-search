@@ -11,6 +11,9 @@
     [highlightText('a.b axb', ['a.b']), '<mark>a.b</mark> axb'],
     [highlightText('x < y', ['<']), 'x <mark>&lt;</mark> y'],
     [highlightText('plain', []), 'plain'],
+    [highlightText('a & b <c>', ['amp']), 'a &amp; b &lt;c&gt;'],
+    [highlightText("it's", ['39']), 'it&#39;s'],
+    [highlightText('a < b', ['lt']), 'a &lt; b'],
   ];
   document.getElementById('out').textContent = cases
     .map(([got, want], i) => (got === want ? 'PASS ' : 'FAIL ') + i + ': ' + got)

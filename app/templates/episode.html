@@ -27,7 +27,8 @@
     <div class="text-sm" style="line-height:1.7;" x-text="transcript.summary"></div>
   </div>
 
-  <div x-show="!loading && transcript && transcript.full_text" class="text-sm" style="line-height:1.8;white-space:pre-wrap;" x-html="highlightedText"><!-- x-html: highlightText() helper (escapes) -->
+  <!-- x-html: highlightText() helper (escapes) -->
+  <div x-show="!loading && transcript && transcript.full_text" class="text-sm" style="line-height:1.8;white-space:pre-wrap;" x-html="highlightedText">
   </div>
 
   <div x-show="!loading && episode.status === 'ready' && !transcript" class="empty-state">

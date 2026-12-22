@@ -603,9 +603,7 @@
 
       _stripHtml(html) {
         if (!html) return '';
-        const d = document.createElement('div');
-        d.innerHTML = html;
-        return d.textContent || d.innerText || '';
+        return new DOMParser().parseFromString(html, 'text/html').body.textContent || '';
       },
 
       episodeSummary(ep) {

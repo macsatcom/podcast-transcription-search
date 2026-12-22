@@ -141,7 +141,7 @@ async def search_fts(
     sql = text(f"""
         SELECT e.id AS episode_id, e.title AS episode_title, e.published_at,
                p.title AS podcast_title, p.cover_url, e.media_type,
-               ts_headline('{lang}', ft.full_text,
+               ts_headline('{lang}', translate(ft.full_text, E'\\x02\\x03', ''),
                            {tsq},
                            'StartSel=\u0002, StopSel=\u0003, MaxWords=60, MinWords=20') AS snippet
         FROM transcripts ft

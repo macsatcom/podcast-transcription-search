@@ -9,14 +9,18 @@
       .replace(/'/g, '&#39;');
   }
 
-  // Escapes text first, then wraps each (escaped, regex-escaped) term in <mark>.
+  // Splits the raw text on the terms, escapes every piece, and wraps matches in <mark>.
   function highlightText(text, terms) {
-    const safe = escapeHtml(text);
+    const raw = String(text == null ? '' : text);
     const parts = (terms || [])
       .filter((t) => t)
-      .map((t) => escapeHtml(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-    if (!parts.length) return safe;
-    return safe.replace(new RegExp('(' + parts.join('|') + ')', 'gi'), '<mark>$1</mark>');
+      .map((t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+    if (!parts.length) return escapeHtml(raw);
+    // A capturing split puts matched terms at odd indices.
+    return raw
+      .split(new RegExp('(' + parts.join('|') + ')', 'gi'))
+      .map((piece, i) => (i % 2 ? '<mark>' + escapeHtml(piece) + '</mark>' : escapeHtml(piece)))
+      .join('');
   }
 
   window.escapeHtml = escapeHtml;

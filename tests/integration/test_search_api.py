@@ -99,3 +99,13 @@ async def test_fts_snippet_is_escaped(client, db_session):
     await db_session.commit()
     s = (await client.get("/api/search", params={"q": "hello", "mode": "fts"})).json()["results"][0]["snippet"]
     assert "<img" not in s and "&lt;img" in s and "<mark>hello</mark>" in s
+
+
+@pytest.mark.asyncio
+async def test_fts_snippet_strips_sentinel_chars(client, db_session):
+    await _seed_ready_episode(db_session, text_body="hello \x02stray\x03 \x02 world")
+    await db_session.commit()
+    s = (await client.get("/api/search", params={"q": "hello", "mode": "fts"})).json()["results"][0]["snippet"]
+    assert "\x02" not in s and "\x03" not in s
+    assert s.count("<mark>") == s.count("</mark>") == 1
+    assert "<mark>hello</mark>" in s
