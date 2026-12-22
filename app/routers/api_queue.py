@@ -44,15 +44,17 @@ async def get_queue(db: AsyncSession = Depends(get_db)):
 
     queued_ids = episode_queue.get_queued_ids()
     if queued_ids:
+        shown_ids = queued_ids[:200]
         queued_query = (
             select(Episode)
             .options(joinedload(Episode.podcast))
-            .where(Episode.id.in_(queued_ids))
-            .order_by(Episode.created_at.asc())
-            .limit(200)
+            .where(Episode.id.in_(shown_ids))
         )
         queued_result = await db.execute(queued_query)
-        queued = [_serialize(e) for e in queued_result.scalars().all()]
+        by_id = {str(e.id): e for e in queued_result.scalars().all()}
+        queued = [
+            {**_serialize(by_id[eid]), "manual": episode_queue.is_manual(eid)} for eid in shown_ids if eid in by_id
+        ]
     else:
         queued = []
 

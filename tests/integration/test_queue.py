@@ -354,6 +354,25 @@ async def test_fifo_within_priority():
     assert order == ["x", "y", "a", "b", "c"]
 
 
+async def test_queued_ids_follow_processing_order():
+    q = _idle_queue()
+    await q.enqueue_episodes(["a", "b", "c"])
+    await q.enqueue_episodes(["x"], force=True)
+    await q.enqueue_episodes(["b"], force=True)
+    assert q.get_queued_ids() == ["x", "b", "a", "c"]
+
+
+async def test_queue_page_lists_in_processing_order(client, db_session, podcast, monkeypatch):
+    eps = [await _add_episode(db_session, podcast, f"order-{i}") for i in range(3)]
+    q = _idle_queue()
+    monkeypatch.setattr("app.routers.api_queue.episode_queue", q)
+    await q.enqueue_episodes([str(eps[0].id), str(eps[1].id)])
+    await q.enqueue_episodes([str(eps[2].id)], force=True)
+    body = (await client.get("/api/queue")).json()
+    assert [e["id"] for e in body["queued"]] == [str(eps[2].id), str(eps[0].id), str(eps[1].id)]
+    assert [e["manual"] for e in body["queued"]] == [True, False, False]
+
+
 async def test_upgrade_queued_auto_to_manual_runs_once_early(db_session, podcast, monkeypatch):
     bulk = [await _add_episode(db_session, podcast, f"up-bulk-{i}") for i in range(3)]
     target = await _add_episode(db_session, podcast, "up-target")

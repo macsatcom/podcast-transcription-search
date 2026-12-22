@@ -332,7 +332,14 @@ class EpisodeQueue:
         await self.enqueue_retryable_errors()
 
     def get_queued_ids(self) -> list[str]:
-        return list(self._enqueued_ids)
+        """Queued ids in processing order: manual first, then FIFO within each priority."""
+        return sorted(
+            self._enqueued_ids,
+            key=lambda eid: (self._queued_priority.get(eid, PRIORITY_AUTO), self._queued_seq.get(eid, 0)),
+        )
+
+    def is_manual(self, episode_id: str) -> bool:
+        return self._queued_priority.get(episode_id, PRIORITY_AUTO) == PRIORITY_MANUAL
 
     def clear(self):
         # A user action: dropped ids keep their DB status (`new`/`error`). `new` rows of
