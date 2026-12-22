@@ -13,6 +13,7 @@ Semantic search:
   near-duplicate chunks within a single episode become a quality issue.
 """
 
+import html
 import logging
 
 from sqlalchemy import text
@@ -59,6 +60,11 @@ _FTS_LANG_WHITELIST = frozenset(
         "russian",
     }
 )
+
+
+def safe_headline(raw: str) -> str:
+    """Escape a ts_headline result whose marks are \\u0002/\\u0003, then restore <mark> tags."""
+    return html.escape(raw or "").replace("\u0002", "<mark>").replace("\u0003", "</mark>")
 
 
 def _safe_lang(language: str) -> str:
@@ -137,7 +143,7 @@ async def search_fts(
                p.title AS podcast_title, p.cover_url, e.media_type,
                ts_headline('{lang}', ft.full_text,
                            {tsq},
-                           'StartSel=<mark>, StopSel=</mark>, MaxWords=60, MinWords=20') AS snippet
+                           'StartSel=\u0002, StopSel=\u0003, MaxWords=60, MinWords=20') AS snippet
         FROM transcripts ft
         JOIN episodes e ON e.id = ft.episode_id
         JOIN podcasts p ON p.id = e.podcast_id
@@ -156,7 +162,7 @@ async def search_fts(
             "podcast_title": r.podcast_title,
             "cover_url": r.cover_url,
             "media_type": r.media_type,
-            "snippet": r.snippet,
+            "snippet": safe_headline(r.snippet),
             "type": "fts",
         }
         for r in rows

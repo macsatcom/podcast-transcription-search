@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{{ portal.title }}</title>
+  <script src="/static/js/highlight.js"></script>
   <script src="https://unpkg.com/alpinejs@3.14.8" defer></script>
   <style>
     :root {
@@ -244,7 +245,7 @@
                       <span class="tag" :class="r.type === 'fts' ? 'tag-fts' : 'tag-semantic'"
                             x-text="r.type === 'fts' ? 'Keyword' : 'Semantic'"></span>
                     </div>
-                    <div class="result-snippet" x-html="r.snippet"></div>
+                    <!-- x-html: server-escaped snippet for 'fts' only; everything else via escapeHtml() --><div class="result-snippet" x-html="r.type === 'fts' ? r.snippet : escapeHtml(r.snippet)"></div>
                     <div class="result-meta">
                       <span x-text="r.type === 'fts' ? 'Match: ' + keyword : 'Relevance: ' + (r.score || 0).toFixed(2)"></span>
                     </div>

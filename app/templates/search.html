@@ -82,7 +82,7 @@
                   <span x-show="r.media_type" class="badge" :class="r.media_type === 'podcast' ? 'badge-green' : 'badge-blue'" x-text="r.media_type"></span>
                 </div>
                 <div class="font-bold truncate" style="font-size:0.875rem;" x-text="r.episode_title"></div>
-                <div class="text-sm text-secondary mt-2 line-clamp-3" style="line-height:1.6;" x-html="r.snippet"></div>
+                <div class="text-sm text-secondary mt-2 line-clamp-3" style="line-height:1.6;" x-html="r.type === 'fts' ? r.snippet : escapeHtml(r.snippet)"></div><!-- x-html: server-escaped snippet for 'fts' only; everything else via escapeHtml() -->
                 <div class="text-2xs text-tertiary mt-2" x-text="r.type === 'fts' ? 'Match: ' + keyword : 'Relevance: ' + (r.score || 0).toFixed(2)"></div>
               </div>
             </div>

@@ -91,3 +91,11 @@ async def test_semantic_search_finds_seeded_chunk(client, db_session):
     assert resp.status_code == 200
     data = resp.json()
     assert data["total"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_fts_snippet_is_escaped(client, db_session):
+    await _seed_ready_episode(db_session, text_body='hello <img src=x onerror=alert(1)> world')
+    await db_session.commit()
+    s = (await client.get("/api/search", params={"q": "hello", "mode": "fts"})).json()["results"][0]["snippet"]
+    assert "<img" not in s and "&lt;img" in s and "<mark>hello</mark>" in s

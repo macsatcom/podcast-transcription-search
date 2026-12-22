@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- Manual check: serve app/static and open this page; every line should say PASS. -->
+<meta charset="utf-8">
+<script src="/static/js/highlight.js"></script>
+<pre id="out"></pre>
+<script>
+  const cases = [
+    [escapeHtml('<b>x</b><script>alert(1)<\/script>'), '&lt;b&gt;x&lt;/b&gt;&lt;script&gt;alert(1)&lt;/script&gt;'],
+    [escapeHtml(null), ''],
+    [highlightText('Hello <img src=x> hello', ['hello']), '<mark>Hello</mark> &lt;img src=x&gt; <mark>hello</mark>'],
+    [highlightText('a.b axb', ['a.b']), '<mark>a.b</mark> axb'],
+    [highlightText('x < y', ['<']), 'x <mark>&lt;</mark> y'],
+    [highlightText('plain', []), 'plain'],
+  ];
+  document.getElementById('out').textContent = cases
+    .map(([got, want], i) => (got === want ? 'PASS ' : 'FAIL ') + i + ': ' + got)
+    .join('\n');
+</script>

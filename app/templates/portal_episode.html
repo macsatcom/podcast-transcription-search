@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{{ portal.title }} — Episode</title>
+  <script src="/static/js/highlight.js"></script>
   <script src="https://unpkg.com/alpinejs@3.14.8" defer></script>
   <style>
     :root {
@@ -127,7 +128,7 @@
                :id="'chunk-' + i">
               <span x-show="c.start_time != null" class="chunk-ts" x-text="formatTime(c.start_time)"></span>
               <span x-show="c.start_time == null" class="chunk-ts-empty"></span>
-              <span class="chunk-text" x-html="highlightChunk(c.text)"></span>
+              <!-- x-html: highlightText() helper (escapes) --><span class="chunk-text" x-html="highlightChunk(c.text)"></span>
             </a>
           </template>
         </div>
@@ -135,7 +136,7 @@
         <!-- Fallback: full text blob (no timestamps) -->
         <div x-show="!hasTimestamps && episode.transcript?.full_text" class="transcript-card">
           <div class="transcript-header">Transcript</div>
-          <div class="transcript-raw" x-html="highlightedFullText"></div>
+          <!-- x-html: highlightText() helper (escapes) --><div class="transcript-raw" x-html="highlightedFullText"></div>
         </div>
       </div>
 
@@ -204,25 +205,14 @@
         highlightChunk(text) {
           const params = new URLSearchParams(window.location.search);
           const q = params.get('q');
-          if (!q) return text;
-          return text.replace(
-            new RegExp('(' + q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi'),
-            '<mark>$1</mark>'
-          );
+          return highlightText(text, q ? [q] : []);
         },
 
         get highlightedFullText() {
           if (!this.episode?.transcript?.full_text) return '';
           const params = new URLSearchParams(window.location.search);
           const highlight = params.get('q');
-          let text = this.episode.transcript.full_text;
-          if (highlight) {
-            text = text.replace(
-              new RegExp('(' + highlight.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi'),
-              '<mark>$1</mark>'
-            );
-          }
-          return text;
+          return highlightText(this.episode.transcript.full_text, highlight ? [highlight] : []);
         },
       };
     }

@@ -27,7 +27,7 @@
     <div class="text-sm" style="line-height:1.7;" x-text="transcript.summary"></div>
   </div>
 
-  <div x-show="!loading && transcript && transcript.full_text" class="text-sm" style="line-height:1.8;white-space:pre-wrap;" x-html="highlightedText">
+  <div x-show="!loading && transcript && transcript.full_text" class="text-sm" style="line-height:1.8;white-space:pre-wrap;" x-html="highlightedText"><!-- x-html: highlightText() helper (escapes) -->
   </div>
 
   <div x-show="!loading && episode.status === 'ready' && !transcript" class="empty-state">
@@ -65,14 +65,7 @@ function episodeView() {
       if (!this.transcript || !this.transcript.full_text) return '';
       const params = new URLSearchParams(window.location.search);
       const highlight = params.get('q');
-      let text = this.transcript.full_text;
-      if (highlight) {
-        text = text.replace(
-          new RegExp('(' + highlight.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi'),
-          '<mark>$1</mark>'
-        );
-      }
-      return text;
+      return highlightText(this.transcript.full_text, highlight ? [highlight] : []);
     },
 
     async process() {
