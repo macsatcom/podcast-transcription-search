@@ -239,9 +239,7 @@ async def test_reenqueue_while_processing_does_not_start_second_run(db_session, 
         await q.stop()
 
 
-async def test_success_after_retry_resets_retry_state(db_session, podcast, monkeypatch):
-    from io import BytesIO
-
+async def test_success_after_retry_resets_retry_state(db_session, podcast, monkeypatch, tmp_path):
     from app.services import pipeline
 
     ep = await _add_episode(
@@ -254,8 +252,11 @@ async def test_success_after_retry_resets_retry_state(db_session, podcast, monke
         next_retry_at=datetime.now(UTC) - timedelta(seconds=1),
     )
 
+    audio = tmp_path / "a.audio"
+    audio.write_bytes(b"audio")
+
     async def fetch(self, url):
-        return BytesIO(b"audio")
+        return audio
 
     async def transcribe(session, audio):
         return "", [], "test-model", 0.0

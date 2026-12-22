@@ -1,13 +1,13 @@
-import io
+import asyncio
 from datetime import datetime
-from typing import BinaryIO
+from pathlib import Path
 
 import feedparser
 import httpx
 
-from app.adapters.base import BaseSourceAdapter, EpisodeMetadata
+from app.adapters.base import BaseSourceAdapter, EpisodeMetadata, new_audio_temp_path
 from app.utils.html import strip_html
-from app.utils.net import DownloadTooLargeError, check_request_url
+from app.utils.net import DownloadTooLargeError, check_request_url, stream_to_file
 
 MAX_FEED_BYTES = 20 * 1024 * 1024
 MAX_AUDIO_BYTES = 2 * 1024 * 1024 * 1024
@@ -78,7 +78,7 @@ class RSSSourceAdapter(BaseSourceAdapter):
             )
         return episodes
 
-    async def fetch_audio(self, audio_url: str) -> BinaryIO:
+    async def fetch_audio(self, audio_url: str) -> Path:
         if not audio_url:
             raise ValueError("audio_url is empty")
 
@@ -94,22 +94,12 @@ class RSSSourceAdapter(BaseSourceAdapter):
                     headers=headers,
                     event_hooks={"request": [check_request_url]},
                 ) as client:
-                    async with client.stream("GET", audio_url) as response:
-                        response.raise_for_status()
-                        _check_length_header(response, MAX_AUDIO_BYTES)
-                        chunks = []
-                        total = 0
-                        async for chunk in response.aiter_bytes():
-                            total += len(chunk)
-                            if total > MAX_AUDIO_BYTES:
-                                raise DownloadTooLargeError(f"audio exceeds {MAX_AUDIO_BYTES} bytes")
-                            chunks.append(chunk)
-                        return io.BytesIO(b"".join(chunks))
+                    dest = new_audio_temp_path()
+                    await stream_to_file(client, audio_url, dest, MAX_AUDIO_BYTES)
+                    return dest
             except (httpx.RemoteProtocolError, httpx.ReadTimeout, httpx.ConnectError):
                 if attempt == 2:
                     raise
-                import asyncio
-
                 await asyncio.sleep(1)
 
     def _parse_duration(self, duration: str) -> int | None:

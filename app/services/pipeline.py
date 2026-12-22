@@ -3,6 +3,7 @@ import logging
 import time
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import httpx
 from sqlalchemy import delete, select
@@ -87,6 +88,7 @@ async def process_episode(episode_id):
     # Capture which stage we were in when (if) the failure occurred. The DB
     # row may already have moved past it after a rollback, so we track it here.
     current_stage: str = "queued"
+    audio_path: Path | None = None
 
     async with async_session() as session, AsyncExitStack() as stack:
         episode = await session.get(Episode, episode_id)
@@ -109,7 +111,7 @@ async def process_episode(episode_id):
                 )
             else:
                 fetch = RSSSourceAdapter().fetch_audio(episode.audio_url)
-            audio_data = (await _run_with_timeout(fetch, "download")).read()
+            audio_path = await _run_with_timeout(fetch, "download")
             t1 = time.monotonic()
             logger.info("EPISODE %s: download took %.0fs", episode_id, t1 - t0)
 
@@ -118,7 +120,7 @@ async def process_episode(episode_id):
             await session.commit()
 
             full_text, segments, model_used, transcribe_cost = await _run_with_timeout(
-                transcribe_audio(session, audio_data), "transcribe"
+                transcribe_audio(session, audio_path), "transcribe"
             )
             # Guard: some whisper providers return null for text; treat as empty string.
             full_text = full_text or ""
@@ -253,3 +255,6 @@ async def process_episode(episode_id):
             else:
                 message = f"[{stage_at_failure}] {str(e)[:480]}"
             await _record_failure(session, episode_id, message, transient=prefix is not None)
+        finally:
+            if audio_path is not None:
+                audio_path.unlink(missing_ok=True)

@@ -7,7 +7,7 @@ from app.services.pipeline import process_episode
 
 
 @pytest.mark.asyncio
-async def test_process_episode_full_flow():
+async def test_process_episode_full_flow(tmp_path):
     mock_transcript_text = "This is a test transcript with several words for testing."
     mock_segments = [{"start": 0.0, "end": 5.0, "text": "This is a test transcript"}]
     mock_summary = "Test summary."
@@ -42,10 +42,8 @@ async def test_process_episode_full_flow():
         mock_result.scalar_one_or_none.return_value = None
         mock_session.execute.return_value = mock_result
 
-        mock_audio_bytes = MagicMock()
-        mock_audio_bytes.read.return_value = b"fake audio data"
         mock_adapter = AsyncMock()
-        mock_adapter.fetch_audio.return_value = mock_audio_bytes
+        mock_adapter.fetch_audio.return_value = tmp_path / "missing.bin"
         mock_adapter_cls.return_value = mock_adapter
 
         mock_transcribe.return_value = (mock_transcript_text, mock_segments, "test-model", 0.0)
@@ -82,3 +80,119 @@ def test_transient_prefix_classification(make_exc, stage, expected):
     from app.services.pipeline import _transient_prefix
 
     assert _transient_prefix(make_exc(), stage) == expected
+
+
+def _pipeline_mocks(stack, episode):
+    session_factory = stack.enter_context(patch("app.services.pipeline.async_session"))
+    adapter_cls = stack.enter_context(patch("app.services.pipeline.RSSSourceAdapter"))
+    transcribe = stack.enter_context(patch("app.services.pipeline.transcribe_audio", new_callable=AsyncMock))
+    summarize = stack.enter_context(patch("app.services.pipeline.generate_summary", new_callable=AsyncMock))
+    embed = stack.enter_context(patch("app.services.pipeline.embed_chunks", new_callable=AsyncMock))
+    session = AsyncMock()
+    session.add = MagicMock()
+    session_factory.return_value.__aenter__.return_value = session
+    session.get.side_effect = lambda model, id: episode if str(id) == str(episode.id) else MagicMock()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = None
+    session.execute.return_value = result
+    adapter = AsyncMock()
+    adapter_cls.return_value = adapter
+    summarize.return_value = ("summary", 0.0)
+    embed.return_value = ("embed-model", [])
+    return adapter, transcribe, summarize
+
+
+def _rss_episode():
+    episode = MagicMock()
+    episode.status = "new"
+    episode.id = uuid4()
+    episode.abs_item_id = None
+    episode.audio_url = "https://example.com/episode.mp3"
+    return episode
+
+
+@pytest.mark.asyncio
+async def test_pipeline_passes_path_and_deletes_temp_file_on_success(tmp_path):
+    from contextlib import ExitStack
+    from pathlib import Path
+
+    audio = tmp_path / "audio.bin"
+    audio.write_bytes(b"fake audio")
+    episode = _rss_episode()
+    seen = {}
+
+    with ExitStack() as stack:
+        adapter, transcribe, _ = _pipeline_mocks(stack, episode)
+        adapter.fetch_audio.return_value = audio
+
+        async def fake_transcribe(session, audio_path):
+            seen["arg"] = audio_path
+            seen["existed"] = Path(audio_path).exists()
+            return "text", [], "m", 0.0
+
+        transcribe.side_effect = fake_transcribe
+        await process_episode(episode.id)
+
+    assert episode.status == "ready"
+    assert seen["arg"] == audio and isinstance(seen["arg"], Path) and seen["existed"]
+    assert not audio.exists()
+
+
+@pytest.mark.asyncio
+async def test_pipeline_deletes_temp_file_when_transcribe_fails(tmp_path):
+    from contextlib import ExitStack
+
+    audio = tmp_path / "audio.bin"
+    audio.write_bytes(b"fake audio")
+    episode = _rss_episode()
+    with ExitStack() as stack:
+        adapter, transcribe, _ = _pipeline_mocks(stack, episode)
+        adapter.fetch_audio.return_value = audio
+        transcribe.side_effect = RuntimeError("boom")
+        await process_episode(episode.id)
+    assert episode.status == "error"
+    assert not audio.exists()
+
+
+@pytest.mark.asyncio
+async def test_pipeline_deletes_temp_file_when_later_stage_fails(tmp_path):
+    from contextlib import ExitStack
+
+    audio = tmp_path / "audio.bin"
+    audio.write_bytes(b"fake audio")
+    episode = _rss_episode()
+    with ExitStack() as stack:
+        adapter, transcribe, summarize = _pipeline_mocks(stack, episode)
+        adapter.fetch_audio.return_value = audio
+        transcribe.return_value = ("text", [], "m", 0.0)
+        summarize.side_effect = RuntimeError("boom")
+        await process_episode(episode.id)
+    assert episode.status == "error"
+    assert not audio.exists()
+
+
+def test_audio_path_never_buffered_in_memory():
+    import inspect
+    import re
+
+    from app.adapters import abs as abs_mod
+    from app.adapters import rss as rss_mod
+    from app.services import pipeline, transcribe, whisper_client
+
+    for mod in (pipeline, abs_mod, rss_mod, transcribe, whisper_client):
+        assert "BytesIO" not in inspect.getsource(mod), mod.__name__
+    assert not re.search(r"\.read\(\)", inspect.getsource(pipeline))
+    assert ".read_bytes(" not in inspect.getsource(whisper_client)
+
+
+@pytest.mark.asyncio
+async def test_self_hosted_whisper_uploads_from_file(tmp_path, httpx_mock):
+    from app.services import whisper_client
+
+    audio = tmp_path / "a.audio"
+    audio.write_bytes(b"AUDIO-BYTES")
+    whisper_client._endpoint_cache["http://whisper.local"] = "/inference"
+    httpx_mock.add_response(url="http://whisper.local/inference", json={"text": "hi"})
+    text, _ = await whisper_client.transcribe_self_hosted(audio, "http://whisper.local")
+    assert text == "hi"
+    assert b"AUDIO-BYTES" in httpx_mock.get_requests()[0].read()

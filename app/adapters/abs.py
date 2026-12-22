@@ -1,22 +1,21 @@
 import asyncio
-import io
 import logging
 import random
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import BinaryIO
+from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.adapters.base import BaseSourceAdapter, EpisodeMetadata
+from app.adapters.base import BaseSourceAdapter, EpisodeMetadata, new_audio_temp_path
 from app.adapters.rss import MAX_AUDIO_BYTES
 from app.config import settings
 from app.services.setting_keys import ABS_API_KEY, ABS_URL
 from app.services.settings_service import SettingsService
-from app.utils.net import DownloadTooLargeError
+from app.utils.net import stream_to_file
 
 logger = logging.getLogger(__name__)
 
@@ -242,7 +241,7 @@ class ABSSourceAdapter(BaseSourceAdapter):
 
     async def fetch_audio(
         self, audio_url: str, abs_item_id: str | None = None, abs_episode_id: str | None = None
-    ) -> BinaryIO:
+    ) -> Path:
         if abs_item_id and abs_episode_id:
             # One play session per actual download; stored URLs may be stale.
             audio_url = await self.get_stream_url(abs_item_id, abs_episode_id)
@@ -269,19 +268,10 @@ class ABSSourceAdapter(BaseSourceAdapter):
                     follow_redirects=True,
                     headers=headers,
                 ) as client:
-                    async with client.stream("GET", download_url) as response:
-                        response.raise_for_status()
-                        length = response.headers.get("Content-Length")
-                        if length and length.isdigit() and int(length) > MAX_AUDIO_BYTES:
-                            raise DownloadTooLargeError(f"Content-Length {length} exceeds {MAX_AUDIO_BYTES} bytes")
-                        chunks = []
-                        total = 0
-                        async for chunk in response.aiter_bytes():
-                            total += len(chunk)
-                            if total > MAX_AUDIO_BYTES:
-                                raise DownloadTooLargeError(f"audio exceeds {MAX_AUDIO_BYTES} bytes")
-                            chunks.append(chunk)
-                        return io.BytesIO(b"".join(chunks))
+                    # Fresh file per attempt; stream_to_file deletes partials on error.
+                    dest = new_audio_temp_path()
+                    await stream_to_file(client, download_url, dest, MAX_AUDIO_BYTES)
+                    return dest
             except (httpx.TransportError, httpx.HTTPStatusError) as e:
                 if isinstance(e, httpx.HTTPStatusError) and e.response.status_code not in RETRY_STATUS_CODES:
                     raise

@@ -47,6 +47,15 @@ async def test_episode_without_audio_file_is_skipped(httpx_mock):
     assert reason
 
 
+@pytest.fixture(autouse=True)
+def audio_dir(tmp_path, monkeypatch):
+    from app.config import settings
+
+    d = tmp_path / "audio"
+    monkeypatch.setattr(settings, "audio_temp_dir", str(d))
+    return d
+
+
 @pytest.fixture
 def no_sleep(monkeypatch):
     delays = []
@@ -59,20 +68,21 @@ def no_sleep(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fetch_audio_retries_on_503_then_succeeds(httpx_mock, no_sleep):
+async def test_fetch_audio_retries_on_503_then_succeeds(httpx_mock, no_sleep, audio_dir):
     url = f"{BASE}/api/items/li1/file/ino-e1"
     httpx_mock.add_response(url=url, status_code=503)
     httpx_mock.add_response(url=url, status_code=503)
     httpx_mock.add_response(url=url, content=b"audio")
     async with ABSSourceAdapter(abs_url=BASE, api_key="k") as adapter:
         data = await adapter.fetch_audio(url)
-    assert data.read() == b"audio"
+    assert data.read_bytes() == b"audio"
+    assert data.parent == audio_dir
     assert len(no_sleep) == 2
     assert 2 <= no_sleep[0] < 3 and 4 <= no_sleep[1] < 5
 
 
 @pytest.mark.asyncio
-async def test_fetch_audio_gives_up_after_4_attempts(httpx_mock, no_sleep):
+async def test_fetch_audio_gives_up_after_4_attempts(httpx_mock, no_sleep, audio_dir):
     url = f"{BASE}/a.mp3"
     for _ in range(4):
         httpx_mock.add_exception(httpx.ConnectError("down"), url=url)
@@ -80,6 +90,7 @@ async def test_fetch_audio_gives_up_after_4_attempts(httpx_mock, no_sleep):
         with pytest.raises(httpx.ConnectError):
             await adapter.fetch_audio(url)
     assert len(no_sleep) == 3
+    assert not audio_dir.exists() or list(audio_dir.iterdir()) == []
 
 
 @pytest.mark.asyncio
@@ -102,4 +113,18 @@ async def test_fetch_audio_resolves_fresh_url_from_abs_ids(httpx_mock, no_sleep)
     httpx_mock.add_response(url=f"{BASE}/hls/fresh.mp3?token=x", content=b"fresh")
     async with ABSSourceAdapter(abs_url=BASE, api_key="k") as adapter:
         data = await adapter.fetch_audio("http://old/stale.mp3", abs_item_id="li1", abs_episode_id="e1")
-    assert data.read() == b"fresh"
+    assert data.read_bytes() == b"fresh"
+
+
+@pytest.mark.asyncio
+async def test_fetch_audio_cap_not_retried_and_leaves_no_file(httpx_mock, no_sleep, audio_dir, monkeypatch):
+    from app.utils.net import DownloadTooLargeError
+
+    monkeypatch.setattr(abs_module, "MAX_AUDIO_BYTES", 3)
+    url = f"{BASE}/a.mp3"
+    httpx_mock.add_response(url=url, content=b"too big")
+    async with ABSSourceAdapter(abs_url=BASE, api_key="k") as adapter:
+        with pytest.raises(DownloadTooLargeError):
+            await adapter.fetch_audio(url)
+    assert no_sleep == []
+    assert not audio_dir.exists() or list(audio_dir.iterdir()) == []

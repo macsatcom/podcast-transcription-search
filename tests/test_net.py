@@ -137,3 +137,16 @@ def test_decimal_host_resolving_to_loopback_rejected(monkeypatch):
     monkeypatch.setattr(net, "_resolve", _fake_resolver({"2130706433": ["127.0.0.1"]}))
     with pytest.raises(UnsafeURLError):
         assert_public_http_url("http://2130706433/x")
+
+
+async def test_rss_fetch_audio_streams_to_temp_file(httpx_mock, monkeypatch, tmp_path):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "audio_temp_dir", str(tmp_path / "audio"))
+    httpx_mock.add_response(url="https://93.184.216.34/a.mp3", content=b"abc")
+    first = await RSSSourceAdapter().fetch_audio("https://93.184.216.34/a.mp3")
+    httpx_mock.add_response(url="https://93.184.216.34/a.mp3", content=b"abc")
+    second = await RSSSourceAdapter().fetch_audio("https://93.184.216.34/a.mp3")
+    assert first.read_bytes() == b"abc"
+    assert first.parent == tmp_path / "audio"
+    assert first != second

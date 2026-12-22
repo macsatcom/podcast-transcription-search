@@ -1,4 +1,6 @@
 import logging
+import uuid
+from pathlib import Path
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,28 +59,25 @@ class OpenRouterClient:
         ml = model.lower()
         return not any(kw in ml for kw in ["gpt-audio", "audio-preview", "voxtral-small", "gemini"])
 
-    async def transcribe_with_timestamps(self, model: str, audio_data: bytes) -> dict:
+    async def transcribe_with_timestamps(self, model: str, audio_path: Path) -> dict:
         if self._is_whisper_model(model):
-            return await self._whisper_transcribe(model, audio_data)
-        return await self._chat_transcribe(model, audio_data)
+            return await self._whisper_transcribe(model, audio_path)
+        return await self._chat_transcribe(model, audio_path)
 
-    async def _whisper_transcribe(self, model: str, audio_data: bytes) -> dict:
+    async def _whisper_transcribe(self, model: str, audio_path: Path) -> dict:
         import asyncio
         import base64
         import logging
         import math
         import os
         import subprocess
-        import tempfile
 
         log = logging.getLogger(__name__)
 
-        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
-            f.write(audio_data)
-            src_path = f.name
-
+        src_path = str(audio_path)
+        work_base = str(Path(audio_path).with_name(uuid.uuid4().hex))
+        wav_path = work_base + ".wav"
         try:
-            wav_path = src_path + ".wav"
             await asyncio.to_thread(
                 lambda: subprocess.run(
                     ["ffmpeg", "-y", "-i", src_path, "-vn", "-ar", "16000", "-ac", "1", "-f", "wav", wav_path],
@@ -112,7 +111,7 @@ class OpenRouterClient:
 
             for start in range(0, total_secs, CHUNK_SECS):
                 end = min(start + CHUNK_SECS, total_secs)
-                chunk_path = src_path + f"_{start}.wav"
+                chunk_path = work_base + f"_{start}.wav"
                 try:
                     await asyncio.to_thread(
                         lambda start=start, end=end, chunk_path=chunk_path: subprocess.run(
@@ -169,7 +168,6 @@ class OpenRouterClient:
                             await asyncio.sleep(1)
                 await asyncio.sleep(0.5)
         finally:
-            os.unlink(src_path)
             if os.path.exists(wav_path):
                 os.unlink(wav_path)
 
@@ -203,19 +201,15 @@ class OpenRouterClient:
 
         return {"text": text, "segments": None, "cost": cost}
 
-    async def _chat_transcribe(self, model: str, audio_data: bytes) -> dict:
+    async def _chat_transcribe(self, model: str, audio_path: Path) -> dict:
         import asyncio
         import base64
         import os
         import subprocess
-        import tempfile
 
-        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
-            f.write(audio_data)
-            mp3_path = f.name
-
+        mp3_path = str(audio_path)
+        out_path = str(Path(audio_path).with_name(f"{uuid.uuid4().hex}_compressed.mp3"))
         try:
-            out_path = mp3_path + "_compressed.mp3"
             await asyncio.to_thread(
                 lambda: subprocess.run(
                     [
@@ -242,7 +236,6 @@ class OpenRouterClient:
             with open(out_path, "rb") as f:
                 compressed = await loop.run_in_executor(None, f.read)
         finally:
-            os.unlink(mp3_path)
             if os.path.exists(out_path):
                 os.unlink(out_path)
 
