@@ -8,6 +8,7 @@ import logging
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services import costs
 from app.services.openrouter import OpenRouterClient, get_api_key
 from app.services.reranker import rerank
 from app.services.searcher import search_fts, search_semantic
@@ -60,6 +61,8 @@ async def _maybe_rerank(db: AsyncSession, query: str, fused: list[dict], source:
     settings = SettingsService(db)
     model = (await settings.get_str(RERANK_MODEL)).strip()
     if source == "none" or not model or len(fused) <= 1:
+        return fused, False
+    if await costs.budget_reached(db):
         return fused, False
     if source != "portal":
         return await _rerank_head(db, model, query, fused)

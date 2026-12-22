@@ -346,3 +346,22 @@ async def test_semantic_search_survives_rejected_scan_settings(client, db_sessio
     assert resp.status_code == 200
     assert results and not any(results)
     assert str(episode.id) in [r["episode_id"] for r in resp.json()["results"]]
+
+
+@pytest.mark.asyncio
+async def test_rerank_skipped_when_budget_reached(client, db_session):
+    db_session.add_all(
+        [
+            Setting(key="openrouter_api_key", value="test-key"),
+            Setting(key="rerank_model", value="x/flash"),
+        ]
+    )
+    await db_session.flush()
+    await _seed_ready_episode(db_session, text_body="coffee beans roasting")
+    await _seed_ready_episode(db_session, text_body="coffee brewing")
+    ctx, mock = _patch_reranker()
+    with ctx, patch("app.services.costs.budget_reached", AsyncMock(return_value=True)):
+        r = await client.get("/api/search", params={"q": "coffee", "mode": "fts", "language": "simple"})
+    assert r.json()["reranked"] is False
+    assert r.json()["total"] == 2
+    mock.assert_not_called()

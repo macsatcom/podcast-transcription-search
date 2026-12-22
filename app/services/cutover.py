@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 PREVIOUS_KEYS = (EMBEDDING_PREVIOUS_MODEL, EMBEDDING_PREVIOUS_DIMENSIONS)
 
-# The 0005 index definition; shared by 0013's downgrade and the test safety net.
+# The 0005 index definition (0013 downgrade holds a frozen copy); used by the test safety net.
 LEGACY_3072_INDEX_SQL = """
 DO $$
 BEGIN
@@ -50,7 +50,7 @@ EXCEPTION WHEN others THEN
 END $$
 """
 
-# Shared with migration 0013 and "Finish cutover". Keeps the index while any 3072
+# Used by "Finish cutover"; migration 0013 holds a frozen copy (drift-tested). Keeps the index while any 3072
 # rows remain, when the table is empty (fresh install), or when the configured
 # dims are effectively 3072 (explicit '3072', or empty dims with the legacy
 # default model, which is also what no settings rows means).
@@ -102,14 +102,7 @@ def previous_query_config(model: str, dims: int) -> EmbeddingConfig:
     return EmbeddingConfig(model=model, dimensions=dims, query_prefix="", explicit_dimensions=not legacy)
 
 
-async def dual_read_config(session: AsyncSession, current: EmbeddingConfig) -> EmbeddingConfig | None:
-    """The previous config to query too, or None. Clears a previous config with no chunks left."""
-    previous = await get_previous(session)
-    if previous is None:
-        return None
-    model, dims = previous
-    if (model, dims) == (current.model, current.dimensions):
-        return None
+async def _chunks_exist(session: AsyncSession, model: str, dims: int) -> bool:
     remaining = await session.execute(
         select(func.count()).select_from(
             select(TranscriptChunk.id)
@@ -118,7 +111,26 @@ async def dual_read_config(session: AsyncSession, current: EmbeddingConfig) -> E
             .subquery()
         )
     )
-    if not remaining.scalar():
+    return bool(remaining.scalar())
+
+
+async def previous_chunks_remain(session: AsyncSession) -> bool:
+    """True while a previous config is set and some chunks still carry it."""
+    previous = await get_previous(session)
+    return previous is not None and await _chunks_exist(session, *previous)
+
+
+async def dual_read_config(session: AsyncSession, current: EmbeddingConfig) -> EmbeddingConfig | None:
+    """The previous config to query too, or None. Clears a previous config with no chunks left."""
+    previous = await get_previous(session)
+    if previous is None:
+        return None
+    model, dims = previous
+    if (model, dims) == (current.model, current.dimensions):
+        return None
+    if not await _chunks_exist(session, model, dims):
+        # Search (a read path) may write here: clearing is an idempotent settings delete
+        # in its own session, so concurrent searches can race on it harmlessly.
         await clear_previous()
         return None
     return previous_query_config(model, dims)

@@ -247,6 +247,7 @@ async def search_semantic(
         logger.warning("Semantic search skipped: unsupported embedding dimension %d", dim)
         return empty
     configs = [config]
+    # May clear the previous config once its chunks are gone (idempotent settings write).
     previous = await cutover.dual_read_config(session, config)
     if previous is not None and previous.dimensions in SUPPORTED_DIMS:
         configs.append(previous)

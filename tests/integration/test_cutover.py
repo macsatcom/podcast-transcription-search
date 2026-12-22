@@ -1,6 +1,7 @@
 """Zero-downtime embedding model cutover (Task 9)."""
 
 import asyncio
+import importlib.util
 import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -534,3 +535,25 @@ async def test_dual_read_respects_portal_scope_and_ready_only(db_session, corpus
     assert instance.embed.await_count == 4
     assert [r["episode_id"] for r in scoped["results"]] == [corpus["new"]]
     assert other["results"] == []
+
+
+async def test_second_switch_refused_while_previous_chunks_remain(client, db_session, corpus, monkeypatch):
+    # After a cancelled cutover the previous config is still set and its chunks remain.
+    trigger = AsyncMock(return_value={"started": True})
+    monkeypatch.setattr(reembed, "trigger_reembed", trigger)
+    assert (await reembed.get_status())["status"] == "idle"
+    resp = await client.put("/api/settings", json={"embedding_model": "openai/text-embedding-3-large"})
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "Resume or finish the current cutover first"
+    trigger.assert_not_called()
+    assert await _previous(db_session) == (DEFAULT_EMBEDDING_MODEL, 3072)
+
+
+def test_migration_0013_sql_matches_cutover_constants():
+    """0013 carries a frozen copy of the guard and index SQL; catch drift from the runtime copy."""
+    spec = importlib.util.spec_from_file_location("m0013", "alembic/versions/0013_drop_legacy_3072_index.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert "from app" not in open(spec.origin).read()
+    assert mod.DROP_LEGACY_3072_INDEX_SQL == cutover.DROP_LEGACY_3072_INDEX_SQL
+    assert mod.LEGACY_3072_INDEX_SQL == cutover.LEGACY_3072_INDEX_SQL

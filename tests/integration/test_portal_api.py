@@ -362,3 +362,26 @@ async def test_portal_skips_rerank_when_slots_busy_but_admin_still_reranks(porta
         finally:
             for _ in range(hybrid.PORTAL_RERANK_CONCURRENCY):
                 hybrid._portal_rerank_slots.release()
+
+
+async def test_portal_skips_rerank_when_budget_reached(portal_client_unscoped, db_session):
+    from app.models.setting import Setting
+
+    db_session.add_all(
+        [
+            Setting(key="openrouter_api_key", value="k"),
+            Setting(key="rerank_model", value="x/flash"),
+            Setting(key="rerank_portal", value="true"),
+        ]
+    )
+    await db_session.flush()
+    mock = AsyncMock(side_effect=lambda client, model, query, items: list(items))
+    params = {"q": "shared", "mode": "fts", "language": "simple"}
+    with (
+        patch("app.services.hybrid.rerank", mock),
+        patch("app.services.costs.budget_reached", AsyncMock(return_value=True)),
+    ):
+        r = await portal_client_unscoped.get("/api/search", params=params)
+    assert r.status_code == 200 and r.json()["total"] == 2
+    assert r.json()["reranked"] is False
+    mock.assert_not_called()

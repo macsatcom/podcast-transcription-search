@@ -110,6 +110,10 @@ async def update_settings(
     if changed and await _cutover_in_progress():
         await db.rollback()
         raise HTTPException(status_code=409, detail="Finish or cancel the current cutover first")
+    if changed and await cutover.previous_chunks_remain(db):
+        # Overwriting the previous config would hide its not-yet-migrated episodes from search.
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Resume or finish the current cutover first")
     if changed:
         await reembed.confirm_target(db)
         # Search keeps reading the old vectors (dual-read) until the re-embed finishes.
