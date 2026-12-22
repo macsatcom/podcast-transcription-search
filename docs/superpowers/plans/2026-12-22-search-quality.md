@@ -442,6 +442,55 @@ Write the chosen model, dimensions, threshold, and the eval table into `CHANGELO
 
 ---
 
+### Task 9: Corpus cutover to the chosen model (migration step)
+
+**Why:** vectors from different models live in different spaces and can't be compared. Once Task 8 picks a new model, every existing chunk must be re-embedded, or old episodes become invisible to semantic search, RAG and clustering. If the baseline (`text-embedding-3-large`) wins, shrinking 3072 → 2048 gains only about 33% storage and index size, plus slightly faster search, at a small accuracy cost. That is not worth a paid re-embed on its own: in that case, skip this task.
+
+**Files:**
+- Modify: `app/services/hybrid.py` / `app/services/searcher.py` / `app/services/rag.py` (dual-read during cutover)
+- Modify: `app/services/reembed.py` (budget-aware, progress plus ETA plus cost so far)
+- Modify: `app/templates/admin.html` (the cutover card)
+- Create: `alembic/versions/0013_drop_legacy_3072_index.py` (guarded cleanup)
+- Test: `tests/integration/test_cutover.py`
+
+**Design:**
+1. **Pre-flight estimate.** Before the switch, the admin shows the chunk count, the estimated tokens and the estimated cost for the new model, based on its OpenRouter price per token from `/models`. The switch requires a confirm click that shows the estimate. It also warns when the estimate exceeds the remaining monthly budget.
+2. **Dual-read while migrating.** While any chunks still have the previous `(model, dim)`, semantic search and RAG embed the query twice: with the new config and with the previous config (stored as `embedding_previous_model` / `embedding_previous_dimensions` when the switch is saved).
+   - Each embedding queries only its own `(model, dim)` chunks. The candidates are merged per episode, keeping each one's best rank, before RRF.
+   - Distances from different models aren't comparable, so merge by rank within each list, never by raw distance.
+   - Once pending reaches 0, the previous config is cleared automatically and search goes back to a single read.
+   - Clustering is skipped until the cutover completes. Topic refresh says "available after re-embedding finishes".
+3. **Re-embed worker.**
+   - Batched; writes cost_events rows with stage `reembed` (Task 7).
+   - Most recent episodes first, so the content people search for most is migrated soonest.
+   - Respects the monthly budget cap: it pauses when capped, with a banner, and resumes when the cap is lifted or the month rolls over.
+   - Survives restarts: it resumes from the pending query and keeps no in-memory cursor.
+   - Shows progress (done/total, ETA and cost so far) in the cutover card.
+4. **Cleanup** (after pending = 0):
+   - Run `VACUUM ANALYZE transcript_chunks`.
+   - Migration 0013 drops `ix_chunks_embedding_3072` only if no 3072 rows remain. It's guarded (a DO block that checks the count and otherwise does nothing with a NOTICE), so it is safe to ship before the cutover finishes. Re-running `upgrade` after the cutover applies it, or the admin card offers "Finish cutover", which runs the same SQL.
+   - The downgrade recreates the index.
+
+**Steps:**
+- [ ] **Step 1: Failing tests**
+  - Dual-read: with a half-migrated corpus, the query finds both an old-model episode and a new-model episode, and makes exactly 2 query-embed calls.
+  - After migration, a query makes 1 embed call and the previous config is cleared.
+  - Re-embed pauses at the budget cap and writes `reembed` ledger rows.
+  - 0013 is a no-op while 3072 rows exist, and drops the index when none remain.
+- [ ] **Step 2: Implement dual-read, the worker changes, the cutover card and 0013**
+- [ ] **Step 3: Full suite and ruff**
+- [ ] **Step 4: Commit** (`feat: zero-downtime embedding model cutover`)
+- [ ] **Step 5: Operational.** In prod, after Task 8:
+  1. Back up.
+  2. Check the estimate.
+  3. Switch the model.
+  4. Watch the cutover card until done.
+  5. Run "Finish cutover".
+  6. Time one topic refresh.
+  7. Record the cost and duration in `CHANGELOG.md`.
+
+---
+
 ## Deferred (only if eval shows remaining gaps)
 
 - Query rewriting / HyDE before the semantic search, for vague questions.
