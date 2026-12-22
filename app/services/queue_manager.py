@@ -2,13 +2,13 @@ import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select
 
 from app.config import settings
 from app.database import async_session
 from app.models.episode import Episode
 from app.models.podcast import Podcast
-from app.services.pipeline import RETRY_DELAYS, STAGE_TIMEOUTS, TRANSIENT_PREFIXES, process_episode
+from app.services.pipeline import RETRY_DELAYS, STAGE_TIMEOUTS, TRANSIENT_PREFIXES, mark_failed, process_episode
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +24,11 @@ def is_retry_eligible(episode: Episode, now: datetime) -> bool:
         and episode.next_retry_at <= now
         and (episode.error_message or "").startswith(TRANSIENT_PREFIXES)
     )
+
+
+def _mark_interrupted(episode: Episode) -> None:
+    stage = episode.status
+    mark_failed(episode, f"timeout: interrupted during {stage}", transient=True)
 
 
 class EpisodeQueue:
@@ -154,17 +159,14 @@ class EpisodeQueue:
         self._running = True
 
         async with async_session() as session:
-            result = await session.execute(
-                update(Episode)
-                .where(Episode.status.in_(RUNNING_STATUSES))
-                .values(status="new", error_message=None)
-                .returning(Episode.id)
-            )
-            interrupted = [str(row[0]) for row in result.all()]
+            result = await session.execute(select(Episode).where(Episode.status.in_(RUNNING_STATUSES)))
+            interrupted = result.scalars().all()
+            for ep in interrupted:
+                _mark_interrupted(ep)
             await session.commit()
         if interrupted:
-            logger.info("Reset %d interrupted episodes to queued", len(interrupted))
-        await self._requeue(interrupted)
+            logger.info("Marked %d interrupted episodes as error (retry budget applies)", len(interrupted))
+        await self._requeue()
 
         self._workers = [asyncio.create_task(self._worker(i)) for i in range(self._worker_count)]
         logger.info("EpisodeQueue started with %d workers", self._worker_count)
@@ -189,23 +191,24 @@ class EpisodeQueue:
             )
             stale = result.scalars().all()
             stale = [ep for ep in stale if str(ep.id) not in self._currently_processing]
-            stale_ids = [str(ep.id) for ep in stale]
             if stale:
                 for ep in stale:
-                    ep.status = "new"
-                    ep.error_message = None
+                    _mark_interrupted(ep)
                 await session.commit()
-                logger.info("Stale check: reset %d episodes stuck > %d min", len(stale), STALE_TIMEOUT_MINUTES)
-        await self._requeue(stale_ids)
+                logger.info(
+                    "Stale check: marked %d episodes stuck > %d min as error (retry budget applies)",
+                    len(stale),
+                    STALE_TIMEOUT_MINUTES,
+                )
+        await self._requeue()
 
-    async def _requeue(self, reset_ids: list[str]):
-        """Re-queue reset episodes, stranded auto-process work and due transient retries.
+    async def _requeue(self):
+        """Re-queue stranded auto-process work and due transient retries.
 
-        Deliberately not enqueue_all_pending(): that would also start every `new`
-        episode of podcasts the user has not set to auto-process.
+        Interrupted runs are durable `error` rows, so they come back only via the
+        retry policy. Deliberately not enqueue_all_pending(): that would also start
+        every `new` episode of podcasts the user has not set to auto-process.
         """
-        if reset_ids:
-            await self.enqueue_episodes(reset_ids)
         await self.enqueue_new_auto()
         await self.enqueue_retryable_errors()
 
@@ -213,6 +216,9 @@ class EpisodeQueue:
         return list(self._enqueued_ids)
 
     def clear(self):
+        # A user action: dropped ids keep their DB status (`new`/`error`). `new` rows of
+        # auto-process podcasts are picked up again by enqueue_new_auto; others wait for
+        # the user to queue them again, which is the point of clearing.
         while not self._queue.empty():
             try:
                 self._queue.get_nowait()

@@ -44,7 +44,12 @@ def _transient_prefix(exc: Exception, stage: str) -> str | None:
     is_5xx = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500
     if stage == "download":
         return "download:" if is_5xx or isinstance(exc, httpx.TransportError) else None
-    return "http5xx:" if is_5xx else None
+    if is_5xx or isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+        # Connection failures never reached the provider, so they are as safe to retry as a 5xx.
+        return "http5xx:"
+    if isinstance(exc, httpx.ReadTimeout):
+        return "timeout:"
+    return None
 
 
 def _describe(exc: Exception) -> str:
@@ -54,19 +59,24 @@ def _describe(exc: Exception) -> str:
     return f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
 
 
+def mark_failed(episode: Episode, message: str, transient: bool) -> None:
+    """Set `error`, consume one attempt and schedule the next retry if budget remains."""
+    episode.status = "error"
+    episode.error_message = message[:500]
+    episode.retry_count = (episode.retry_count or 0) + 1
+    if transient and episode.retry_count <= len(RETRY_DELAYS):
+        episode.next_retry_at = datetime.now(UTC) + RETRY_DELAYS[episode.retry_count - 1]
+    else:
+        episode.next_retry_at = None
+
+
 async def _record_failure(session, episode_id, message: str, transient: bool) -> None:
     try:
         await session.rollback()
         episode = await session.get(Episode, episode_id)
         if not episode:
             return
-        episode.status = "error"
-        episode.error_message = message[:500]
-        episode.retry_count = (episode.retry_count or 0) + 1
-        if transient and episode.retry_count <= len(RETRY_DELAYS):
-            episode.next_retry_at = datetime.now(UTC) + RETRY_DELAYS[episode.retry_count - 1]
-        else:
-            episode.next_retry_at = None
+        mark_failed(episode, message, transient)
         await session.commit()
     except Exception:
         logger.exception("EPISODE %s: could not record failure", episode_id)

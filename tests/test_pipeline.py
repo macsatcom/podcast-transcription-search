@@ -55,3 +55,30 @@ async def test_process_episode_full_flow():
         await process_episode(mock_episode.id)
 
         assert mock_episode.status == "ready"
+
+
+def _status_error(code: int):
+    import httpx
+
+    req = httpx.Request("POST", "https://openrouter.ai/api/v1/x")
+    return httpx.HTTPStatusError("err", request=req, response=httpx.Response(code, request=req))
+
+
+@pytest.mark.parametrize(
+    ("make_exc", "stage", "expected"),
+    [
+        (lambda: _status_error(503), "download", "download:"),
+        (lambda: _status_error(404), "download", None),
+        (lambda: __import__("httpx").ReadTimeout("slow"), "download", "download:"),
+        (lambda: _status_error(502), "transcribe", "http5xx:"),
+        (lambda: _status_error(429), "transcribe", None),
+        (lambda: __import__("httpx").ConnectError("refused"), "transcribe", "http5xx:"),
+        (lambda: __import__("httpx").ConnectTimeout("slow connect"), "summarize", "http5xx:"),
+        (lambda: __import__("httpx").ReadTimeout("slow read"), "indexing", "timeout:"),
+        (lambda: ValueError("bad"), "transcribe", None),
+    ],
+)
+def test_transient_prefix_classification(make_exc, stage, expected):
+    from app.services.pipeline import _transient_prefix
+
+    assert _transient_prefix(make_exc(), stage) == expected

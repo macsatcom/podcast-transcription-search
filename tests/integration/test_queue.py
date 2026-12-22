@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 
 from app.adapters.rss import RSSSourceAdapter
 from app.models.episode import Episode
@@ -61,20 +61,60 @@ def _http_503(url="https://example.com/a.mp3") -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError("Server error '503'", request=req, response=httpx.Response(503, request=req))
 
 
-async def test_start_requeues_interrupted_episodes(db_session, podcast):
-    a = await _add_episode(db_session, podcast, "int-a", status="transcribing")
-    b = await _add_episode(db_session, podcast, "int-b", status="transcribing")
+async def test_start_turns_interruption_into_scheduled_retry(db_session, podcast):
+    ep = await _add_episode(db_session, podcast, "int-a", status="transcribing")
     untouched = await _add_episode(db_session, podcast, "plain-new", status="new")
     q = _idle_queue()
     await q.start()
     try:
         queued = set(q.get_queued_ids())
-        assert {str(a.id), str(b.id)} <= queued
+        assert str(ep.id) not in queued
         # `new` episodes of non-auto podcasts were never started; don't spend money on them.
         assert str(untouched.id) not in queued
-        assert (await _reload(db_session, a)).status == "new"
+        ep = await _reload(db_session, ep)
+        assert ep.status == "error"
+        assert ep.error_message == "timeout: interrupted during transcribing"
+        assert ep.retry_count == 1
+        delay = ep.next_retry_at - datetime.now(UTC)
+        assert timedelta(minutes=9) < delay <= timedelta(minutes=10)
+
+        ep.next_retry_at = datetime.now(UTC) - timedelta(seconds=1)
+        await db_session.commit()
+        await q.stale_check()
+        assert str(ep.id) in q.get_queued_ids()
     finally:
         await q.stop()
+
+
+async def test_start_interruption_without_budget_is_final(db_session, podcast):
+    ep = await _add_episode(db_session, podcast, "int-spent", status="transcribing", retry_count=3)
+    q = _idle_queue()
+    await q.start()
+    try:
+        assert str(ep.id) not in q.get_queued_ids()
+        ep = await _reload(db_session, ep)
+        assert ep.status == "error"
+        assert ep.retry_count == 4
+        assert ep.next_retry_at is None
+        await q.stale_check()
+        assert str(ep.id) not in q.get_queued_ids()
+    finally:
+        await q.stop()
+
+
+async def test_stale_running_episode_consumes_retry_budget(db_session, podcast):
+    ep = await _add_episode(db_session, podcast, "stale", status="indexing")
+    await db_session.execute(
+        update(Episode).where(Episode.id == ep.id).values(updated_at=datetime.now(UTC) - timedelta(hours=5))
+    )
+    await db_session.commit()
+    q = _idle_queue()
+    await q.stale_check()
+    assert str(ep.id) not in q.get_queued_ids()
+    ep = await _reload(db_session, ep)
+    assert ep.status == "error"
+    assert ep.error_message == "timeout: interrupted during indexing"
+    assert ep.retry_count == 1
 
 
 async def test_transient_error_retried_after_next_retry_at(db_session, podcast, fetch_calls):
