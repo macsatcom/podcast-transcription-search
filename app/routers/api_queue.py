@@ -108,5 +108,5 @@ async def remove_from_queue(body: RemoveRequest):
 
 @router.post("/queue/clear")
 async def clear_queue():
-    await episode_queue.clear()
-    return {"status": "cleared"}
+    removed = await episode_queue.clear()
+    return {"status": "cleared", "removed": removed}

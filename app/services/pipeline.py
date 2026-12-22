@@ -257,6 +257,7 @@ async def process_episode(episode_id):
             episode.status = "ready"
             episode.retry_count = 0
             episode.next_retry_at = None
+            episode.queue_hold_at = None
             await session.commit()
             logger.info("EPISODE %s: total %.0fs \u2014 ready", episode_id, total)
             notify.spawn(notify.episode_ready(episode.title, episode.podcast_id))

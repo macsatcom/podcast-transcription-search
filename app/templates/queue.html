@@ -170,7 +170,15 @@ function queueView() {
       const n = this.qm.queue_size || 0;
       if (!confirm('Remove all ' + n + ' queued episodes? They will not be queued again automatically until processed manually.')) return;
       this.clearing = true;
-      try { await fetch('/api/queue/clear', { method: 'POST' }); await this.loadQueue(); }
+      try {
+        const r = await fetch('/api/queue/clear', { method: 'POST' });
+        if (await alertIfFailed(r)) {
+          const data = await r.json();
+          this.removeMessage = 'Removed ' + data.removed;
+          this.selected = [];
+        }
+        await this.loadQueue();
+      }
       catch (e) { console.error('Failed to clear queue', e); }
       this.clearing = false;
     },

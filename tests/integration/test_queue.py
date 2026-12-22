@@ -590,3 +590,83 @@ async def test_episode_json_exposes_queue_hold_at(client, db_session, podcast):
     listed = (await client.get("/api/episodes", params={"podcast_id": str(podcast.id)})).json()
     items = listed if isinstance(listed, list) else listed.get("items", listed.get("episodes"))
     assert any(i["queue_hold_at"] for i in items)
+
+
+async def test_remove_while_worker_parked_before_db_read_never_runs(db_session, podcast, monkeypatch):
+    ep = await _add_episode(db_session, podcast, "rm-parked")
+    eid = str(ep.id)
+    ran: list[str] = []
+    parked, release = asyncio.Event(), asyncio.Event()
+
+    async def fake_process(episode_id):
+        ran.append(episode_id)
+
+    real_session = queue_manager.async_session
+
+    class ParkedSession:
+        def __init__(self):
+            self._cm = real_session()
+
+        async def __aenter__(self):
+            s = await self._cm.__aenter__()
+            real_get = s.get
+
+            async def get(model, *a, **kw):
+                if model is Episode:
+                    parked.set()
+                    await release.wait()
+                return await real_get(model, *a, **kw)
+
+            s.get = get
+            return s
+
+        async def __aexit__(self, *exc):
+            return await self._cm.__aexit__(*exc)
+
+    monkeypatch.setattr(queue_manager, "process_episode", fake_process)
+    monkeypatch.setattr(queue_manager, "async_session", ParkedSession)
+    q = EpisodeQueue()
+    q._worker_count = 1
+    await q.enqueue_episodes([eid])
+    await q.start()
+    try:
+        await asyncio.wait_for(parked.wait(), timeout=5)
+        monkeypatch.setattr(queue_manager, "async_session", real_session)
+        removed, skipped = await asyncio.wait_for(q.remove_and_hold([eid]), timeout=5)
+        assert (removed, skipped) == (1, [])
+        release.set()
+        await _drain(q)
+    finally:
+        release.set()
+        await q.stop()
+    assert ran == []
+
+
+async def test_pending_hold_blocks_auto_enqueue():
+    q = _idle_queue()
+    q._pending_hold.add("p")
+    await q.enqueue_episodes(["p"])
+    assert q.get_queued_ids() == []
+    await q.enqueue_episodes(["p"], force=True)
+    assert q.get_queued_ids() == ["p"]
+
+
+async def test_clear_keeps_id_enqueued_during_hold_await(db_session, auto_podcast, monkeypatch):
+    first = await _add_episode(db_session, auto_podcast, "clr-race-a")
+    q = _idle_queue()
+    await q.enqueue_episodes([str(first.id)])
+    real_hold = q._hold
+
+    async def hold(ids):
+        assert q.get_queued_ids() == []  # memory dropped before the await
+        await q.enqueue_episodes(["late"], force=True)
+        await real_hold(ids)
+
+    monkeypatch.setattr(q, "_hold", hold)
+    await q.clear()
+    assert q.get_queued_ids() == ["late"]
+
+
+async def test_requeued_automatically_false_when_held(db_session, auto_podcast):
+    ep = await _add_episode(db_session, auto_podcast, "held-log", queue_hold_at=datetime.now(UTC))
+    assert await EpisodeQueue._requeued_automatically(db_session, ep) is False
