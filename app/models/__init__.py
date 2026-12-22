@@ -1,3 +1,4 @@
+from app.models.cost_event import CostEvent
 from app.models.episode import Episode
 from app.models.podcast import Podcast
 from app.models.portal import Portal
@@ -13,4 +14,5 @@ __all__ = [
     "SourceConfig",
     "Setting",
     "Portal",
+    "CostEvent",
 ]

@@ -137,7 +137,7 @@
     <!-- Costs -->
     <div class="card" style="padding:20px;" x-data="costsPanel()">
       <h2 class="section-title mb-3">Costs</h2>
-      <p class="badge badge-red mb-3" x-show="capped">Monthly budget reached: processing paused</p>
+      <p class="badge badge-red mb-3" x-show="capped">Monthly budget reached: processing paused. Manually queued items must be queued again after the cap is raised.</p>
       <p class="text-xs text-red" x-show="error" x-text="error"></p>
       <p class="text-sm text-secondary mb-3" x-text="summary"></p>
       <div class="flex flex-col gap-2">

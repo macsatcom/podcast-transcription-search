@@ -12,10 +12,13 @@ from sqlalchemy import delete, insert, select
 from app.adapters import RSSSourceAdapter
 from app.adapters.abs import get_abs_adapter
 from app.database import async_session
+from app.models.cost_event import CostEvent
 from app.models.episode import Episode
 from app.models.transcript import Transcript, TranscriptChunk
 from app.services import notify
 from app.services.embedder import chunk_transcript, embed_chunks
+from app.services.setting_keys import DEFAULT_SUMMARIZATION_MODEL, SUMMARIZATION_MODEL
+from app.services.settings_service import SettingsService
 from app.services.summarize import generate_summary
 from app.services.transcribe import transcribe_audio
 
@@ -90,11 +93,21 @@ def send_final_failure_notices(notices: list[tuple]) -> None:
         notify.spawn(notify.episode_failed_final(title, podcast_id, error))
 
 
-def _add_cost(episode: Episode, amount: float) -> None:
-    """Accumulate spend as each paid stage returns; committed at once so failed runs still count."""
+def _add_cost(session, episode: Episode, stage: str, model: str | None, amount: float) -> None:
+    """Record a paid stage in the cost ledger; callers commit at once so failed runs still count.
+
+    episode.cost is a display total only; spend and the budget cap read cost_events.
+    """
     if amount:
         episode.cost = round((episode.cost or 0) + amount, 6)
         episode.cost_at = datetime.now(UTC)
+        session.add(
+            CostEvent(episode_id=episode.id, podcast_id=episode.podcast_id, stage=stage, model=model, amount=amount)
+        )
+
+
+async def _summarization_model(session) -> str:
+    return await SettingsService(session).get_str(SUMMARIZATION_MODEL, DEFAULT_SUMMARIZATION_MODEL)
 
 
 async def _record_failure(session, episode_id, message: str, transient: bool) -> None:
@@ -151,7 +164,8 @@ async def process_episode(episode_id):
             )
             # Guard: some whisper providers return null for text; treat as empty string.
             full_text = full_text or ""
-            _add_cost(episode, transcribe_cost)
+            _add_cost(session, episode, "transcribe", model_used, transcribe_cost)
+            await session.commit()
             t2 = time.monotonic()
             logger.info("EPISODE %s: transcribe took %.0fs", episode_id, t2 - t1)
 
@@ -178,10 +192,11 @@ async def process_episode(episode_id):
             episode.status = "summarizing"
             await session.commit()
 
+            summary_model = await _summarization_model(session)
             summary, summarize_cost = await _run_with_timeout(
                 generate_summary(session, full_text, language), "summarize"
             )
-            _add_cost(episode, summarize_cost)
+            _add_cost(session, episode, "summarize", summary_model, summarize_cost)
             await session.commit()
             transcript = await session.get(Transcript, transcript.id)
             if transcript:
@@ -199,7 +214,7 @@ async def process_episode(episode_id):
             model_used_embed, embeddings, embed_cost = await _run_with_timeout(
                 embed_chunks(session, chunk_texts), "indexing"
             )
-            _add_cost(episode, embed_cost)
+            _add_cost(session, episode, "embed", model_used_embed, embed_cost)
             await session.commit()
             embedding_dim = len(embeddings[0]) if embeddings else None
 

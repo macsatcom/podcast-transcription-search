@@ -161,7 +161,14 @@ class EpisodeQueue:
                     if await budget_reached(session):
                         if episode_id not in self._budget_held_ids:
                             self._budget_held_ids.add(episode_id)
-                            logger.info("Monthly budget reached: holding episode %s", episode_id)
+                            if await self._requeued_automatically(session, episode):
+                                logger.info("Monthly budget reached: holding episode %s", episode_id)
+                            else:
+                                logger.warning(
+                                    "Monthly budget reached: dropped episode %s; it is not re-queued "
+                                    "automatically, queue it again after the cap is lifted",
+                                    episode_id,
+                                )
                         continue
                     self._budget_held_ids.discard(episode_id)
                     if forced:
@@ -182,6 +189,18 @@ class EpisodeQueue:
                 self._currently_processing.pop(episode_id, None)
 
         logger.info("Queue worker %d stopped", worker_id)
+
+    @staticmethod
+    async def _requeued_automatically(session, episode: Episode) -> bool:
+        """Whether the regular ticks (enqueue_new_auto / enqueue_retryable_errors) will pick this up again."""
+        if episode.status == "new":
+            podcast = await session.get(Podcast, episode.podcast_id)
+            return bool(podcast and podcast.auto_process)
+        return (
+            (episode.retry_count or 0) <= len(RETRY_DELAYS)
+            and episode.next_retry_at is not None
+            and (episode.error_message or "").startswith(TRANSIENT_PREFIXES)
+        )
 
     async def start(self):
         if self._running:
