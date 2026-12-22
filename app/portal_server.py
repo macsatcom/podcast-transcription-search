@@ -40,7 +40,7 @@ def _portal_unauthorized_response(path: str, query: str):
 
 def create_app() -> FastAPI:
     portal_id = uuid.UUID(os.environ["PORTAL_ID"])
-    app = FastAPI(title="Portal")
+    app = FastAPI(title="Portal", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.portal_id = portal_id
     templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
     app.state.login_throttle = LoginThrottle(LOGIN_MAX_FAILURES, LOGIN_WINDOW_S, LOGIN_LOCKOUT_S)
