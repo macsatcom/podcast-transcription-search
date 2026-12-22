@@ -54,7 +54,7 @@ async def test_process_episode_full_flow(tmp_path):
 
         mock_transcribe.return_value = (mock_transcript_text, mock_segments, "test-model", 0.0)
         mock_summarize.return_value = (mock_summary, 0.0)
-        mock_embed.return_value = ("openai/text-embedding-3-large", [mock_embedding])
+        mock_embed.return_value = ("openai/text-embedding-3-large", [mock_embedding], 0.0)
 
         await process_episode(mock_episode.id)
 
@@ -104,7 +104,7 @@ def _pipeline_mocks(stack, episode):
     adapter = AsyncMock()
     adapter_cls.return_value = adapter
     summarize.return_value = ("summary", 0.0)
-    embed.return_value = ("embed-model", [])
+    embed.return_value = ("embed-model", [], 0.0)
     return adapter, transcribe, summarize
 
 

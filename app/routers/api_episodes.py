@@ -10,6 +10,7 @@ from app.models.episode import Episode
 from app.models.podcast import Podcast
 from app.models.topic import EpisodeTopic
 from app.models.transcript import Transcript, TranscriptChunk
+from app.services.costs import ensure_budget_available
 from app.services.queue_manager import episode_queue
 
 router = APIRouter(prefix="/api/episodes", tags=["episodes"])
@@ -262,22 +263,25 @@ async def reset_episode(
 
 
 @router.post("/{episode_id}/process")
-async def process_episode_endpoint(episode_id: UUID):
+async def process_episode_endpoint(episode_id: UUID, db: AsyncSession = Depends(get_db)):
+    await ensure_budget_available(db)
     episode_queue.enqueue_episode(episode_id, force=True)
     return {"status": "enqueued"}
 
 
 @router.post("/process-batch")
-async def process_batch(data: dict):
+async def process_batch(data: dict, db: AsyncSession = Depends(get_db)):
     ids = data.get("ids", [])
     if not ids:
         return {"status": "no ids provided"}
+    await ensure_budget_available(db)
     await episode_queue.enqueue_episodes(ids, force=True)
     return {"status": "enqueued", "count": len(ids)}
 
 
 @router.post("/process-all-pending")
-async def process_all_pending():
+async def process_all_pending(db: AsyncSession = Depends(get_db)):
+    await ensure_budget_available(db)
     count = await episode_queue.enqueue_all_pending(force=True)
     return {"status": "enqueued", "count": count}
 

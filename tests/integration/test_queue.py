@@ -265,7 +265,7 @@ async def test_success_after_retry_resets_retry_state(db_session, podcast, monke
         return "summary", 0.0
 
     async def embed(session, texts):
-        return "test-embed", []
+        return "test-embed", [], 0.0
 
     monkeypatch.setattr(RSSSourceAdapter, "fetch_audio", fetch)
     monkeypatch.setattr(pipeline, "transcribe_audio", transcribe)
@@ -308,7 +308,7 @@ async def test_pipeline_bulk_inserts_more_chunks_than_one_statement_allows(db_se
     vec[0] = 1.0
 
     async def embed(session, texts):
-        return "test-embed", [vec] * len(texts)
+        return "test-embed", [vec] * len(texts), 0.0
 
     monkeypatch.setattr(RSSSourceAdapter, "fetch_audio", fetch)
     monkeypatch.setattr(pipeline, "transcribe_audio", transcribe)

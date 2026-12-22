@@ -299,6 +299,10 @@ class OpenRouterClient:
         return choices[0].get("message", {}).get("content", ""), cost
 
     async def embed(self, model: str, text: str) -> list[float]:
+        embedding, _ = await self.embed_with_cost(model, text)
+        return embedding
+
+    async def embed_with_cost(self, model: str, text: str) -> tuple[list[float], float]:
         result = await self._post(
             "embeddings",
             {
@@ -311,4 +315,5 @@ class OpenRouterClient:
             raise ValueError("OpenRouter returned no embedding data")
         # Use `or []` to guard against explicit null in the API response
         # (.get(key, default) only substitutes when the key is absent, not when it is None)
-        return data[0].get("embedding") or []
+        cost = (result.get("usage") or {}).get("cost", 0) or 0
+        return data[0].get("embedding") or [], cost

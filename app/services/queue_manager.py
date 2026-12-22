@@ -8,6 +8,7 @@ from app.config import settings
 from app.database import async_session
 from app.models.episode import Episode
 from app.models.podcast import Podcast
+from app.services.costs import budget_reached
 from app.services.pipeline import (
     RETRY_DELAYS,
     STAGE_TIMEOUTS,
@@ -51,6 +52,8 @@ class EpisodeQueue:
         self._enqueued_ids: set[str] = set()
         # Ids a user explicitly asked to (re)process; they bypass the auto-retry policy.
         self._forced_ids: set[str] = set()
+        # Ids already logged as held by the monthly budget; avoids a log line per tick.
+        self._budget_held_ids: set[str] = set()
 
     def _enqueue(self, episode_id: str):
         eid = str(episode_id)
@@ -153,6 +156,14 @@ class EpisodeQueue:
                         continue
                     if episode.status not in ("new", "error"):
                         continue
+                    # Before any retry/forced bookkeeping, so a held run consumes no retry budget.
+                    # Held rows keep their status; the regular ticks enqueue them again later.
+                    if await budget_reached(session):
+                        if episode_id not in self._budget_held_ids:
+                            self._budget_held_ids.add(episode_id)
+                            logger.info("Monthly budget reached: holding episode %s", episode_id)
+                        continue
+                    self._budget_held_ids.discard(episode_id)
                     if forced:
                         episode.retry_count = 0
                         episode.next_retry_at = None

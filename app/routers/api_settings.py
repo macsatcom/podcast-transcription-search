@@ -1,4 +1,5 @@
 import logging
+import math
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
@@ -27,6 +28,7 @@ VALID_KEYS = {
     "abs_api_key",
     setting_keys.NOTIFY_URL,
     setting_keys.NOTIFY_ON_READY,
+    setting_keys.MONTHLY_BUDGET_USD,
 }
 
 SECRET_KEYS = {k for k in VALID_KEYS if k.endswith(("_api_key", "_token", "_secret", "_password"))} | {
@@ -72,6 +74,14 @@ async def update_settings(
     body: dict[str, str],
     db: AsyncSession = Depends(get_db),
 ):
+    budget = body.get(setting_keys.MONTHLY_BUDGET_USD, "").strip()
+    if budget:
+        try:
+            valid = float(budget) >= 0 and math.isfinite(float(budget))
+        except ValueError:
+            valid = False
+        if not valid:
+            raise HTTPException(status_code=422, detail="monthly_budget_usd must be a non-negative number")
     embedding_model_changed_to: str | None = None
     for key, value in body.items():
         if key in VALID_KEYS:

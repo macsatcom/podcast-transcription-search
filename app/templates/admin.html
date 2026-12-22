@@ -134,6 +134,38 @@
       </div>
     </div>
 
+    <!-- Costs -->
+    <div class="card" style="padding:20px;" x-data="costsPanel()">
+      <h2 class="section-title mb-3">Costs</h2>
+      <p class="badge badge-red mb-3" x-show="capped">Monthly budget reached: processing paused</p>
+      <p class="text-xs text-red" x-show="error" x-text="error"></p>
+      <p class="text-sm text-secondary mb-3" x-text="summary"></p>
+      <div class="flex flex-col gap-2">
+        <template x-for="m in months" :key="m.month">
+          <div class="text-sm">
+            <div class="flex justify-between gap-3">
+              <span x-text="m.month"></span>
+              <span x-text="usd(m.total)"></span>
+            </div>
+            <template x-for="p in m.by_podcast" :key="p.podcast_id">
+              <div class="flex justify-between gap-3 text-xs text-tertiary" style="padding-left:12px;">
+                <span class="truncate" x-text="p.title"></span>
+                <span x-text="usd(p.amount)"></span>
+              </div>
+            </template>
+          </div>
+        </template>
+      </div>
+      <div class="flex items-end gap-2 mt-4">
+        <div class="flex-1">
+          <label class="text-xs text-secondary">Monthly budget (USD, empty or 0 = no cap)</label>
+          <input type="text" inputmode="decimal" x-model="budget" class="input" placeholder="No cap">
+        </div>
+        <button @click="saveBudget()" class="btn btn-sm">Save</button>
+      </div>
+      <p class="text-xs text-tertiary" x-show="message" x-text="message"></p>
+    </div>
+
     <!-- OpenRouter -->
     <div class="card" style="padding:20px;">
       <h2 class="section-title mb-3">OpenRouter</h2>
@@ -401,6 +433,34 @@
 
 <script src="/static/js/sync.js"></script>
 <script>
+function costsPanel() {
+  return {
+    months: [], thisMonth: 0, cap: null, capped: false, budget: '', error: '', message: '',
+    usd(v) { return '$' + Number(v || 0).toFixed(2); },
+    get summary() {
+      return 'This month: ' + this.usd(this.thisMonth) + (this.cap ? ' of ' + this.usd(this.cap) : ' (no cap)');
+    },
+    async init() { await this.load(); this.budget = this.cap ? String(this.cap) : ''; },
+    async load() {
+      this.error = '';
+      try {
+        const r = await fetch('/api/costs?months=6');
+        if (!r.ok) throw new Error('HTTP');
+        const data = await r.json();
+        this.months = data.months; this.thisMonth = data.this_month; this.cap = data.cap; this.capped = data.capped;
+      } catch (err) {
+        this.error = 'Could not load costs.';
+      }
+    },
+    async saveBudget() {
+      const r = await fetch('/api/settings', { method: 'PUT', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ monthly_budget_usd: this.budget.trim() }) });
+      this.message = r.ok ? 'Saved' : 'Budget must be a non-negative number';
+      if (r.ok) await this.load();
+    },
+  };
+}
+
 function portalManager() {
   return {
     showForm: false, editing: null, portals: [], podcasts: [],

@@ -39,6 +39,21 @@ async def test_embed():
     await client.close()
 
 
+@pytest.mark.asyncio
+async def test_embed_with_cost_returns_usage_cost():
+    client = OpenRouterClient()
+    mock_response = {"data": [{"embedding": [0.1]}], "usage": {"cost": 0.0002}}
+    with patch.object(client._http, "post", new_callable=AsyncMock) as mock_post:
+        mock_response_instance = AsyncMock()
+        mock_response_instance.status_code = 200
+        mock_response_instance.json = Mock(return_value=mock_response)
+        mock_post.return_value = mock_response_instance
+        assert await client.embed_with_cost("m", "t") == ([0.1], 0.0002)
+        mock_response_instance.json = Mock(return_value={"data": [{"embedding": [0.1]}]})
+        assert await client.embed_with_cost("m", "t") == ([0.1], 0.0)
+    await client.close()
+
+
 def _fake_run_failing(created):
     import subprocess
 

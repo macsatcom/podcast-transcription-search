@@ -90,6 +90,13 @@ def send_final_failure_notices(notices: list[tuple]) -> None:
         notify.spawn(notify.episode_failed_final(title, podcast_id, error))
 
 
+def _add_cost(episode: Episode, amount: float) -> None:
+    """Accumulate spend as each paid stage returns; committed at once so failed runs still count."""
+    if amount:
+        episode.cost = round((episode.cost or 0) + amount, 6)
+        episode.cost_at = datetime.now(UTC)
+
+
 async def _record_failure(session, episode_id, message: str, transient: bool) -> None:
     try:
         await session.rollback()
@@ -144,6 +151,7 @@ async def process_episode(episode_id):
             )
             # Guard: some whisper providers return null for text; treat as empty string.
             full_text = full_text or ""
+            _add_cost(episode, transcribe_cost)
             t2 = time.monotonic()
             logger.info("EPISODE %s: transcribe took %.0fs", episode_id, t2 - t1)
 
@@ -173,6 +181,8 @@ async def process_episode(episode_id):
             summary, summarize_cost = await _run_with_timeout(
                 generate_summary(session, full_text, language), "summarize"
             )
+            _add_cost(episode, summarize_cost)
+            await session.commit()
             transcript = await session.get(Transcript, transcript.id)
             if transcript:
                 transcript.summary = summary
@@ -186,7 +196,11 @@ async def process_episode(episode_id):
 
             chunks = chunk_transcript(full_text, segments)
             chunk_texts = [c.text for c in chunks]
-            model_used_embed, embeddings = await _run_with_timeout(embed_chunks(session, chunk_texts), "indexing")
+            model_used_embed, embeddings, embed_cost = await _run_with_timeout(
+                embed_chunks(session, chunk_texts), "indexing"
+            )
+            _add_cost(episode, embed_cost)
+            await session.commit()
             embedding_dim = len(embeddings[0]) if embeddings else None
 
             rows = [
@@ -209,7 +223,6 @@ async def process_episode(episode_id):
             total = time.monotonic() - t0
             episode.model_used = model_used
             episode.processing_seconds = int(total)
-            episode.cost = round(transcribe_cost + summarize_cost, 6)
             episode.status = "ready"
             episode.retry_count = 0
             episode.next_retry_at = None

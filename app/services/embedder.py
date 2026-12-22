@@ -147,10 +147,10 @@ async def embed_chunks(
     session,
     chunks: list[str],
     model: str | None = None,
-) -> tuple[str, list[list[float]]]:
+) -> tuple[str, list[list[float]], float]:
     """Embed a list of chunk texts.
 
-    Returns ``(model_used, embeddings)``. The model is read from the
+    Returns ``(model_used, embeddings, cost)``. The model is read from the
     `embedding_model` Setting unless overridden, and is returned alongside
     the vectors so the caller can persist it on each chunk row — searcher
     filters by `embedding_model` to avoid cross-model space drift.
@@ -160,7 +160,9 @@ async def embed_chunks(
 
     async with OpenRouterClient(api_key=api_key) as client:
         embeddings: list[list[float]] = []
+        cost = 0.0
         for chunk in chunks:
-            embedding = await client.embed(resolved_model, chunk)
+            embedding, chunk_cost = await client.embed_with_cost(resolved_model, chunk)
             embeddings.append(embedding)
-    return resolved_model, embeddings
+            cost += chunk_cost
+    return resolved_model, embeddings, cost

@@ -38,6 +38,8 @@ class Episode(Base):
     model_used: Mapped[str] = mapped_column(Text, nullable=True)
     processing_seconds: Mapped[int] = mapped_column(Integer, nullable=True)
     cost: Mapped[float] = mapped_column(Float, nullable=True)
+    # When cost was last written; spend is attributed to this month.
+    cost_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
     abs_item_id: Mapped[str] = mapped_column(Text, nullable=True)
     abs_episode_id: Mapped[str] = mapped_column(Text, nullable=True)
     chapter_index: Mapped[int] = mapped_column(Integer, nullable=True)

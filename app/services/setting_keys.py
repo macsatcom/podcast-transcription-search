@@ -21,3 +21,6 @@ DEFAULT_SELF_HOSTED_WHISPER_URL = "http://192.168.1.75:9000"
 
 NOTIFY_URL = "notify_url"
 NOTIFY_ON_READY = "notify_on_ready"
+
+# USD per UTC calendar month; empty or 0 means no cap.
+MONTHLY_BUDGET_USD = "monthly_budget_usd"

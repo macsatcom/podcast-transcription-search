@@ -9,6 +9,7 @@ from app.database import get_db
 from app.models.episode import Episode
 from app.models.podcast import Podcast
 from app.models.source_config import SourceConfig
+from app.services.costs import ensure_budget_available
 from app.services.queue_manager import episode_queue
 
 logger = logging.getLogger(__name__)
@@ -426,6 +427,7 @@ async def toggle_auto_process(
 
 @router.post("/items/{item_id}/enqueue-pending")
 async def enqueue_pending(item_id: str, db: AsyncSession = Depends(get_db)):
+    await ensure_budget_available(db)
     podcast = (await db.execute(select(Podcast).where(Podcast.abs_item_id == item_id))).scalar_one_or_none()
 
     if not podcast:
@@ -445,6 +447,7 @@ async def enqueue_pending(item_id: str, db: AsyncSession = Depends(get_db)):
 
 @router.post("/items/enqueue-pending-batch")
 async def enqueue_pending_batch(body: dict, db: AsyncSession = Depends(get_db)):
+    await ensure_budget_available(db)
     abs_item_ids = body.get("abs_item_ids", [])
     total = 0
     for abs_id in abs_item_ids:
