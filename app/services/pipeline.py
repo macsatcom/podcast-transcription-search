@@ -1,12 +1,13 @@
 import asyncio
 import logging
 import time
+import uuid
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
-from sqlalchemy import delete, select
+from sqlalchemy import delete, insert, select
 
 from app.adapters import RSSSourceAdapter
 from app.adapters.abs import get_abs_adapter
@@ -169,17 +170,23 @@ async def process_episode(episode_id):
             model_used_embed, embeddings = await _run_with_timeout(embed_chunks(session, chunk_texts), "indexing")
             embedding_dim = len(embeddings[0]) if embeddings else None
 
-            for i, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=False)):
-                session.add(
-                    TranscriptChunk(
-                        transcript_id=transcript.id,
-                        chunk_index=i,
-                        text=chunk.text,
-                        embedding=embedding,
-                        embedding_model=model_used_embed,
-                        embedding_dim=embedding_dim,
-                        start_time=chunk.start_time,
-                        end_time=chunk.end_time,
+            if chunks:
+                await session.execute(
+                    insert(TranscriptChunk).values(
+                        [
+                            {
+                                "id": uuid.uuid4(),
+                                "transcript_id": transcript.id,
+                                "chunk_index": i,
+                                "text": chunk.text,
+                                "embedding": embedding,
+                                "embedding_model": model_used_embed,
+                                "embedding_dim": embedding_dim,
+                                "start_time": chunk.start_time,
+                                "end_time": chunk.end_time,
+                            }
+                            for i, (chunk, embedding) in enumerate(zip(chunks, embeddings, strict=False))
+                        ]
                     )
                 )
 

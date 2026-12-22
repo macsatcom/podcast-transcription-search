@@ -136,59 +136,54 @@ async def test_run_clustering_persists_topics(db_session, monkeypatch, configure
     db_session.add(podcast)
     await db_session.flush()
 
-    episode = Episode(
-        id=uuid.uuid4(),
-        podcast_id=podcast.id,
-        guid=f"cl-{uuid.uuid4()}",
-        title="Cluster Episode",
-        audio_url="https://example.com/cl.mp3",
-        published_at=datetime(2024, 1, 1, tzinfo=UTC),
-        status="ready",
-    )
-    db_session.add(episode)
-    await db_session.flush()
-
-    transcript = Transcript(
-        id=uuid.uuid4(),
-        episode_id=episode.id,
-        full_text="text",
-        detected_language="en",
-    )
-    db_session.add(transcript)
-    await db_session.flush()
-
+    # Clustering is per-episode, so the corpus needs several episodes per topic.
     dim = 3072
     rng = np.random.default_rng(1)
-    base_a = np.zeros(dim, dtype=np.float32)
-    base_a[0] = 1.0
-    base_b = np.zeros(dim, dtype=np.float32)
-    base_b[1] = 1.0
-
-    chunk_index = 0
-    for base in (base_a, base_b):
-        for _ in range(12):
-            vec = base + rng.normal(0.0, 0.01, size=dim).astype(np.float32)
-            norm = np.linalg.norm(vec)
-            if norm > 0:
-                vec = vec / norm
-            db_session.add(
-                TranscriptChunk(
-                    id=uuid.uuid4(),
-                    transcript_id=transcript.id,
-                    chunk_index=chunk_index,
-                    text=f"chunk {chunk_index}",
-                    embedding=vec.tolist(),
-                    embedding_model=DEFAULT_EMBEDDING_MODEL,
-                    start_time=float(chunk_index),
-                    end_time=float(chunk_index) + 1.0,
-                )
+    episode_ids: list[uuid.UUID] = []
+    for axis in (0, 1):
+        for _ in range(3):
+            episode = Episode(
+                id=uuid.uuid4(),
+                podcast_id=podcast.id,
+                guid=f"cl-{uuid.uuid4()}",
+                title="Cluster Episode",
+                audio_url="https://example.com/cl.mp3",
+                published_at=datetime(2024, 1, 1, tzinfo=UTC),
+                status="ready",
             )
-            chunk_index += 1
+            db_session.add(episode)
+            await db_session.flush()
+            episode_ids.append(episode.id)
+            transcript = Transcript(
+                id=uuid.uuid4(),
+                episode_id=episode.id,
+                full_text="text",
+                detected_language="en",
+            )
+            db_session.add(transcript)
+            await db_session.flush()
+            for chunk_index in range(4):
+                vec = np.zeros(dim, dtype=np.float32)
+                vec[axis] = 1.0
+                vec += rng.normal(0.0, 0.01, size=dim).astype(np.float32)
+                vec = vec / np.linalg.norm(vec)
+                db_session.add(
+                    TranscriptChunk(
+                        id=uuid.uuid4(),
+                        transcript_id=transcript.id,
+                        chunk_index=chunk_index,
+                        text=f"chunk {chunk_index}",
+                        embedding=vec.tolist(),
+                        embedding_model=DEFAULT_EMBEDDING_MODEL,
+                        start_time=float(chunk_index),
+                        end_time=float(chunk_index) + 1.0,
+                    )
+                )
 
     await db_session.commit()
 
     baseline_episode_topic_count = await db_session.scalar(
-        select(func.count()).select_from(EpisodeTopic).where(EpisodeTopic.episode_id == episode.id)
+        select(func.count()).select_from(EpisodeTopic).where(EpisodeTopic.episode_id.in_(episode_ids))
     )
     baseline_episode_topic_count = baseline_episode_topic_count or 0
 
@@ -197,7 +192,7 @@ async def test_run_clustering_persists_topics(db_session, monkeypatch, configure
         await clustering.run_clustering()
 
         created_topic_ids = (
-            (await db_session.execute(select(EpisodeTopic.topic_id).where(EpisodeTopic.episode_id == episode.id)))
+            (await db_session.execute(select(EpisodeTopic.topic_id).where(EpisodeTopic.episode_id.in_(episode_ids))))
             .scalars()
             .all()
         )
@@ -208,7 +203,7 @@ async def test_run_clustering_persists_topics(db_session, monkeypatch, configure
             .where(TopicCluster.id.in_(created_topic_ids), TopicCluster.source == "auto")
         )
         episode_topic_count_after = await db_session.scalar(
-            select(func.count()).select_from(EpisodeTopic).where(EpisodeTopic.episode_id == episode.id)
+            select(func.count()).select_from(EpisodeTopic).where(EpisodeTopic.episode_id.in_(episode_ids))
         )
         auto_topic_count_after = auto_topic_count_after or 0
         episode_topic_count_after = episode_topic_count_after or 0
@@ -216,12 +211,10 @@ async def test_run_clustering_persists_topics(db_session, monkeypatch, configure
         assert auto_topic_count_after >= 1
         assert episode_topic_count_after > baseline_episode_topic_count
     finally:
-        await db_session.execute(delete(EpisodeTopic).where(EpisodeTopic.episode_id == episode.id))
+        await db_session.execute(delete(EpisodeTopic).where(EpisodeTopic.episode_id.in_(episode_ids)))
         if created_topic_ids:
             await db_session.execute(delete(TopicCluster).where(TopicCluster.id.in_(created_topic_ids)))
-        await db_session.execute(delete(TranscriptChunk).where(TranscriptChunk.transcript_id == transcript.id))
-        await db_session.execute(delete(Transcript).where(Transcript.id == transcript.id))
-        await db_session.execute(delete(Episode).where(Episode.id == episode.id))
+        await db_session.execute(delete(Episode).where(Episode.id.in_(episode_ids)))
         await db_session.execute(delete(Podcast).where(Podcast.id == podcast.id))
         if setting_preexisted:
             restored_setting = await db_session.get(Setting, "embedding_model")
@@ -229,4 +222,117 @@ async def test_run_clustering_persists_topics(db_session, monkeypatch, configure
                 restored_setting.value = previous_setting_value
         else:
             await db_session.execute(delete(Setting).where(Setting.key == "embedding_model"))
+        await db_session.commit()
+
+
+def test_reduce_dimensions_caps_components():
+    rng = np.random.default_rng(0)
+    assert clustering.reduce_dimensions(rng.normal(size=(10, 64)).astype(np.float32)).shape == (10, 9)
+    assert clustering.reduce_dimensions(rng.normal(size=(200, 64)).astype(np.float32)).shape == (200, 50)
+    assert clustering.reduce_dimensions(rng.normal(size=(200, 20)).astype(np.float32)).shape == (200, 20)
+
+
+@pytest.mark.asyncio
+async def test_run_clustering_assigns_episodes_by_mean_vector(db_session, monkeypatch):
+    async def fake_generate_label(session, representatives):
+        assert all(r["text"].startswith("group") for r in representatives)
+        return "Test Topic"
+
+    monkeypatch.setattr(clustering, "_generate_label", fake_generate_label)
+
+    model_setting = await db_session.get(Setting, "embedding_model")
+    previous = model_setting.value if model_setting else None
+    if model_setting is None:
+        db_session.add(Setting(key="embedding_model", value=DEFAULT_EMBEDDING_MODEL))
+    else:
+        model_setting.value = DEFAULT_EMBEDDING_MODEL
+
+    podcast = Podcast(id=uuid.uuid4(), title="Per-episode Podcast")
+    db_session.add(podcast)
+    await db_session.flush()
+
+    dim = 3072
+    rng = np.random.default_rng(2)
+    groups: dict[uuid.UUID, int] = {}
+    for g, axis in enumerate((0, 1)):
+        for e in range(6):
+            ep = Episode(
+                id=uuid.uuid4(),
+                podcast_id=podcast.id,
+                guid=f"pe-{uuid.uuid4()}",
+                title=f"ep {g}-{e}",
+                audio_url="https://example.com/pe.mp3",
+                published_at=datetime(2024, 1, 1, tzinfo=UTC),
+                status="ready",
+            )
+            db_session.add(ep)
+            await db_session.flush()
+            tr = Transcript(id=uuid.uuid4(), episode_id=ep.id, full_text="t", detected_language="en")
+            db_session.add(tr)
+            await db_session.flush()
+            groups[ep.id] = g
+            for i in range(4):
+                vec = np.zeros(dim, dtype=np.float32)
+                vec[axis] = 1.0
+                vec += rng.normal(0.0, 0.01, size=dim).astype(np.float32)
+                db_session.add(
+                    TranscriptChunk(
+                        transcript_id=tr.id,
+                        chunk_index=i,
+                        text=f"group{g} ep{e} chunk{i}",
+                        embedding=(vec / np.linalg.norm(vec)).tolist(),
+                        embedding_model=DEFAULT_EMBEDDING_MODEL,
+                    )
+                )
+            # A chunk from another model must be ignored.
+            db_session.add(
+                TranscriptChunk(
+                    transcript_id=tr.id,
+                    chunk_index=99,
+                    text="other model",
+                    embedding=None,
+                    embedding_model="other/model",
+                )
+            )
+    await db_session.commit()
+
+    try:
+        await clustering.run_clustering()
+        rows = (
+            await db_session.execute(
+                select(EpisodeTopic.episode_id, EpisodeTopic.topic_id, EpisodeTopic.score).where(
+                    EpisodeTopic.episode_id.in_(list(groups))
+                )
+            )
+        ).all()
+        assert len(rows) == len(groups)  # each episode in exactly one topic
+        topic_of = {r.episode_id: r.topic_id for r in rows}
+        for g in (0, 1):
+            assert len({topic_of[e] for e, gg in groups.items() if gg == g}) == 1
+        assert (
+            topic_of[next(e for e, g in groups.items() if g == 0)]
+            != topic_of[next(e for e, g in groups.items() if g == 1)]
+        )
+        assert all(0.0 <= r.score <= 1.0 for r in rows)
+        topics = (
+            (await db_session.execute(select(TopicCluster).where(TopicCluster.id.in_(set(topic_of.values())))))
+            .scalars()
+            .all()
+        )
+        for t in topics:
+            assert len(t.embedding) == dim
+            assert 1 <= len(t.representative_chunks) <= clustering.REPRESENTATIVES_PER_CLUSTER
+            assert {"chunk_id", "episode_id", "podcast_id", "text", "start_time", "end_time"} <= set(
+                t.representative_chunks[0]
+            )
+    finally:
+        await db_session.execute(delete(EpisodeTopic).where(EpisodeTopic.episode_id.in_(list(groups))))
+        await db_session.execute(delete(TopicCluster).where(TopicCluster.source == "auto"))
+        await db_session.execute(delete(Episode).where(Episode.podcast_id == podcast.id))
+        await db_session.execute(delete(Podcast).where(Podcast.id == podcast.id))
+        s = await db_session.get(Setting, "embedding_model")
+        if previous is None:
+            await db_session.delete(s)
+        else:
+            s.value = previous
         await db_session.commit()
