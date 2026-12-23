@@ -414,7 +414,9 @@ class Podcast(Base):
     language: Mapped[str] = mapped_column(Text, nullable=True)
     auto_process: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
     episodes = relationship("Episode", back_populates="podcast", cascade="all, delete-orphan")
     source_configs = relationship("SourceConfig", back_populates="podcast", cascade="all, delete-orphan")
@@ -479,7 +481,9 @@ class Transcript(Base):
     __tablename__ = "transcripts"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    episode_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("episodes.id"), nullable=False, unique=True)
+    episode_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("episodes.id"), nullable=False, unique=True
+    )
     full_text: Mapped[str] = mapped_column(Text, nullable=False)
     detected_language: Mapped[str] = mapped_column(Text, nullable=True)
     summary: Mapped[str] = mapped_column(Text, nullable=True)
@@ -602,6 +606,7 @@ async def db_session(db_engine):
 async def client(db_session):
     async def override_get_db():
         yield db_session
+
     app.dependency_overrides[get_db] = override_get_db
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -656,6 +661,7 @@ TEST_DATABASE_URL = "postgresql+asyncpg://podcast:podcast@localhost/podcast_tran
 @pytest.fixture(scope="session")
 def event_loop():
     import asyncio
+
     loop = asyncio.new_event_loop()
     yield loop
     loop.close()
@@ -683,6 +689,7 @@ async def db_session(test_engine):
 async def client(db_session):
     async def override_get_db():
         yield db_session
+
     app.dependency_overrides[get_db] = override_get_db
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -737,12 +744,10 @@ class EpisodeMetadata:
 
 class BaseSourceAdapter(ABC):
     @abstractmethod
-    async def discover_new(self, url: str) -> list[EpisodeMetadata]:
-        ...
+    async def discover_new(self, url: str) -> list[EpisodeMetadata]: ...
 
     @abstractmethod
-    async def fetch_audio(self, audio_url: str) -> BinaryIO:
-        ...
+    async def fetch_audio(self, audio_url: str) -> BinaryIO: ...
 ```
 
 - [ ] **Step 3: Create app/adapters/rss.py**
@@ -794,15 +799,17 @@ class RSSSourceAdapter(BaseSourceAdapter):
             if not cover_url and hasattr(entry, "itunes_image"):
                 cover_url = entry.itunes_image.get("href")
 
-            episodes.append(EpisodeMetadata(
-                guid=entry.get("id", entry.get("link", "")),
-                title=entry.get("title", ""),
-                description=entry.get("description", entry.get("summary", "")),
-                audio_url=audio_url or "",
-                duration_seconds=duration,
-                published_at=published,
-                cover_url=cover_url,
-            ))
+            episodes.append(
+                EpisodeMetadata(
+                    guid=entry.get("id", entry.get("link", "")),
+                    title=entry.get("title", ""),
+                    description=entry.get("description", entry.get("summary", "")),
+                    audio_url=audio_url or "",
+                    duration_seconds=duration,
+                    published_at=published,
+                    cover_url=cover_url,
+                )
+            )
         return episodes
 
     async def fetch_audio(self, audio_url: str) -> BinaryIO:
@@ -858,15 +865,15 @@ async def poll_all_feeds():
 async def poll_feed(source_config_id: str | None = None):
     async with async_session() as session:
         if source_config_id:
-            result = await session.execute(
-                select(SourceConfig).where(SourceConfig.id == source_config_id)
-            )
+            result = await session.execute(select(SourceConfig).where(SourceConfig.id == source_config_id))
         else:
             result = await session.execute(
-                select(SourceConfig).where(
+                select(SourceConfig)
+                .where(
                     SourceConfig.source_type == "rss",
                     SourceConfig.enabled == True,
-                ).limit(1)
+                )
+                .limit(1)
             )
         config = result.scalar_one_or_none()
         if not config:
@@ -1034,20 +1041,26 @@ class OpenRouterClient:
             f"Summarize this podcast episode in {language or 'the same language as the transcript'} "
             f"in 3-5 paragraphs:\n\n{transcript}"
         )
-        result = await self._post("chat/completions", {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": "You are a helpful assistant that summarizes podcast episodes."},
-                {"role": "user", "content": prompt},
-            ],
-        })
+        result = await self._post(
+            "chat/completions",
+            {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": "You are a helpful assistant that summarizes podcast episodes."},
+                    {"role": "user", "content": prompt},
+                ],
+            },
+        )
         return result["choices"][0]["message"]["content"]
 
     async def embed(self, model: str, text: str) -> list[float]:
-        result = await self._post("embeddings", {
-            "model": model,
-            "input": text,
-        })
+        result = await self._post(
+            "embeddings",
+            {
+                "model": model,
+                "input": text,
+            },
+        )
         return result["data"][0]["embedding"]
 ```
 
@@ -1090,9 +1103,7 @@ from app.services.openrouter import OpenRouterClient
 @pytest.mark.asyncio
 async def test_summarize():
     client = OpenRouterClient()
-    mock_response = {
-        "choices": [{"message": {"content": "This is a summary."}}]
-    }
+    mock_response = {"choices": [{"message": {"content": "This is a summary."}}]}
     with patch.object(client._http, "post", new_callable=AsyncMock) as mock_post:
         mock_post.return_value.__aenter__.return_value.status_code = 200
         mock_post.return_value.__aenter__.return_value.json = AsyncMock(return_value=mock_response)
@@ -1555,9 +1566,7 @@ async def get_podcast(podcast_id: UUID, db: AsyncSession = Depends(get_db)):
     podcast = await db.get(Podcast, podcast_id)
     if not podcast:
         return {"error": "not found"}, 404
-    result = await db.execute(
-        select(SourceConfig).where(SourceConfig.podcast_id == podcast_id)
-    )
+    result = await db.execute(select(SourceConfig).where(SourceConfig.podcast_id == podcast_id))
     configs = result.scalars().all()
     return {
         "id": str(podcast.id),
@@ -1672,9 +1681,7 @@ async def get_episode(episode_id: UUID, db: AsyncSession = Depends(get_db)):
     episode = await db.get(Episode, episode_id)
     if not episode:
         return {"error": "not found"}, 404
-    result = await db.execute(
-        select(Transcript).where(Transcript.episode_id == episode_id)
-    )
+    result = await db.execute(select(Transcript).where(Transcript.episode_id == episode_id))
     transcript = result.scalar_one_or_none()
     return {
         "id": str(episode.id),
@@ -1689,7 +1696,9 @@ async def get_episode(episode_id: UUID, db: AsyncSession = Depends(get_db)):
             "full_text": transcript.full_text if transcript else None,
             "summary": transcript.summary if transcript else None,
             "detected_language": transcript.detected_language if transcript else None,
-        } if transcript else None,
+        }
+        if transcript
+        else None,
     }
 
 
@@ -1769,9 +1778,7 @@ VALID_KEYS = {
 
 @router.get("")
 async def get_settings(db: AsyncSession = Depends(get_db)):
-    result = await db.execute(
-        Setting.__table__.select().where(Setting.key.in_(VALID_KEYS))
-    )
+    result = await db.execute(Setting.__table__.select().where(Setting.key.in_(VALID_KEYS)))
     rows = result.fetchall()
     return {row.key: row.value for row in rows}
 
@@ -2277,9 +2284,7 @@ function adminView() {
 from sqlalchemy import UniqueConstraint
 
 # And update __table_args__:
-__table_args__ = (
-    UniqueConstraint("podcast_id", "guid", name="uq_episode_guid"),
-)
+__table_args__ = (UniqueConstraint("podcast_id", "guid", name="uq_episode_guid"),)
 ```
 
 - [ ] **Step 9: Verify template directory and basic HTML rendering**

@@ -235,13 +235,34 @@ async def healthz() -> dict[str, str]:
 In `app/main.py`, the import line (currently line 197) is:
 
 ```python
-from app.routers import api_podcasts, api_episodes, api_queue, api_search, api_settings, ui, api_portals, api_abs, api_insights
+from app.routers import (
+    api_podcasts,
+    api_episodes,
+    api_queue,
+    api_search,
+    api_settings,
+    ui,
+    api_portals,
+    api_abs,
+    api_insights,
+)
 ```
 
 Add `health` to it:
 
 ```python
-from app.routers import api_podcasts, api_episodes, api_queue, api_search, api_settings, ui, api_portals, api_abs, api_insights, health
+from app.routers import (
+    api_podcasts,
+    api_episodes,
+    api_queue,
+    api_search,
+    api_settings,
+    ui,
+    api_portals,
+    api_abs,
+    api_insights,
+    health,
+)
 ```
 
 Then add this line alongside the other `app.include_router(...)` calls (after line 207):
@@ -405,6 +426,7 @@ This is the safety net for the failure mode that broke production twice
 (ivfflat 2000-dim ceiling in 0.18.1, dropped client.post() in 0.19.1).
 The test_engine fixture (conftest) has already run `alembic upgrade head`.
 """
+
 import pytest
 from sqlalchemy import text
 
@@ -434,11 +456,7 @@ EXPECTED_INDEXES = {
 @pytest.mark.asyncio
 async def test_all_tables_created(test_engine):
     async with test_engine.connect() as conn:
-        rows = await conn.execute(
-            text(
-                "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
-            )
-        )
+        rows = await conn.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'"))
         tables = {r[0] for r in rows}
     missing = EXPECTED_TABLES - tables
     assert not missing, f"Missing tables after migration: {missing}"
@@ -447,11 +465,7 @@ async def test_all_tables_created(test_engine):
 @pytest.mark.asyncio
 async def test_alembic_only_indexes_created(test_engine):
     async with test_engine.connect() as conn:
-        rows = await conn.execute(
-            text(
-                "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"
-            )
-        )
+        rows = await conn.execute(text("SELECT indexname FROM pg_indexes WHERE schemaname = 'public'"))
         indexes = {r[0] for r in rows}
     missing = EXPECTED_INDEXES - indexes
     assert not missing, f"Missing Alembic-only indexes: {missing}"
@@ -504,6 +518,7 @@ Create `tests/integration/test_episodes_api.py`:
 
 ```python
 """Real-DB test for GET /api/episodes pagination (replaces the AST stand-in)."""
+
 import uuid
 from datetime import datetime, timezone
 
@@ -535,9 +550,7 @@ async def test_episode_list_pagination_orders_and_offsets(client, db_session):
     await db_session.flush()
 
     # limit=2, offset=1 → skip newest (Episode 3), return Episode 2 then 1.
-    resp = await client.get(
-        f"/api/episodes?podcast_id={podcast.id}&limit=2&offset=1"
-    )
+    resp = await client.get(f"/api/episodes?podcast_id={podcast.id}&limit=2&offset=1")
     assert resp.status_code == 200
     data = resp.json()
     assert [e["title"] for e in data] == ["Episode 2", "Episode 1"]
@@ -614,6 +627,7 @@ Create `tests/integration/test_search_api.py`:
 The database, pgvector, and the real searcher logic all execute for real;
 only the OpenRouter embed() HTTP boundary is mocked.
 """
+
 import uuid
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
@@ -672,9 +686,7 @@ async def _seed_ready_episode(db_session, *, text_body: str, embedding=None):
 
 @pytest.mark.asyncio
 async def test_fts_search_finds_seeded_transcript(client, db_session):
-    await _seed_ready_episode(
-        db_session, text_body="the quick brown fox jumps over the lazy dog"
-    )
+    await _seed_ready_episode(db_session, text_body="the quick brown fox jumps over the lazy dog")
 
     resp = await client.get("/api/search?q=brown&mode=fts&language=simple")
     assert resp.status_code == 200
@@ -686,9 +698,7 @@ async def test_fts_search_finds_seeded_transcript(client, db_session):
 @pytest.mark.asyncio
 async def test_semantic_search_finds_seeded_chunk(client, db_session):
     vector = [0.1] * EMBED_DIM
-    await _seed_ready_episode(
-        db_session, text_body="a discussion about coffee", embedding=vector
-    )
+    await _seed_ready_episode(db_session, text_body="a discussion about coffee", embedding=vector)
 
     # Patch the embed() boundary so the query vector == the seeded vector
     # (cosine distance 0 → guaranteed under any threshold).

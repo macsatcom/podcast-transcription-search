@@ -247,7 +247,8 @@ async def upload_portal_image(
 Note: The slug generation regex in `create_portal` should be:
 ```python
 import re
-slug = re.sub(r'[^a-z0-9-]', '', body.title.lower().replace(" ", "-"))[:50]
+
+slug = re.sub(r"[^a-z0-9-]", "", body.title.lower().replace(" ", "-"))[:50]
 ```
 
 And the router needs `import os, re` and `from app.config import settings`.
@@ -292,10 +293,14 @@ class PortalManager:
             return
 
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "uvicorn",
+            sys.executable,
+            "-m",
+            "uvicorn",
             "app.portal_server:create_app",
-            "--host", "0.0.0.0",
-            "--port", str(portal.port),
+            "--host",
+            "0.0.0.0",
+            "--port",
+            str(portal.port),
             env={
                 **os.environ,
                 "PORTAL_ID": str(portal.id),
@@ -378,9 +383,11 @@ def create_app() -> FastAPI:
     app.mount("/static/portal_images", StaticFiles(directory=str(static_dir)), name="portal_images")
 
     from app.routers import api_search
+
     app.include_router(api_search.router, prefix="/api")
 
     from app.routers import api_episodes
+
     app.include_router(api_episodes.router, prefix="/api")
 
     from fastapi import APIRouter, Request
@@ -396,20 +403,26 @@ def create_app() -> FastAPI:
             portal = await session.get(Portal, portal_id)
             if not portal:
                 return HTMLResponse("Portal not found", status_code=404)
-        return templates.TemplateResponse("portal_search.html", {
-            "request": request,
-            "portal": portal,
-        })
+        return templates.TemplateResponse(
+            "portal_search.html",
+            {
+                "request": request,
+                "portal": portal,
+            },
+        )
 
     @portal_router.get("/episodes/{episode_id}", response_class=HTMLResponse)
     async def portal_episode(request: Request, episode_id: str):
         async with async_session() as session:
             portal = await session.get(Portal, portal_id)
-        return templates.TemplateResponse("portal_episode.html", {
-            "request": request,
-            "portal": portal,
-            "episode_id": episode_id,
-        })
+        return templates.TemplateResponse(
+            "portal_episode.html",
+            {
+                "request": request,
+                "portal": portal,
+                "episode_id": episode_id,
+            },
+        )
 
     app.include_router(portal_router)
     return app
@@ -737,6 +750,7 @@ RUN mkdir /app/portal_images && chown appuser:appuser /app/portal_images
 Add to the startup in main.py lifespans:
 ```python
 import os
+
 os.makedirs("/app/portal_images", exist_ok=True)
 ```
 

@@ -76,12 +76,15 @@
 ```python
 from app.services.eval_metrics import mrr, recall_at_k
 
+
 def test_recall_at_k_counts_hits_in_top_k():
     assert recall_at_k(["a", "b", "c"], {"a", "c", "z"}, k=2) == 1 / 3
     assert recall_at_k(["a", "b", "c"], {"a", "c"}, k=3) == 1.0
 
+
 def test_recall_empty_relevant_is_zero():
     assert recall_at_k(["a"], set(), k=5) == 0.0
+
 
 def test_mrr_uses_first_relevant_rank():
     assert mrr(["x", "y", "a"], {"a"}) == 1 / 3
@@ -137,6 +140,7 @@ async def test_fts_matches_words_in_any_order(client, db_session):
     r = await client.get("/api/search", params={"q": "startup funding", "mode": "fts"})
     assert len(r.json()["results"]) == 1
 
+
 async def test_fts_honours_exclusion(client, db_session):
     await _seed_ready_episode(db_session, text_body="Opskrift på æblekage med reklame.")
     await db_session.commit()
@@ -179,7 +183,10 @@ Run: `pytest tests/integration/test_search_api.py -v`. Expected: all pass.
 ```python
 from app.services.hybrid import rrf_fuse
 
-def _r(eid, t, **kw): return {"episode_id": eid, "type": t, "snippet": f"{t}-{eid}", **kw}
+
+def _r(eid, t, **kw):
+    return {"episode_id": eid, "type": t, "snippet": f"{t}-{eid}", **kw}
+
 
 def test_item_in_both_lists_ranks_first_and_is_hybrid():
     out = rrf_fuse([_r("a", "fts"), _r("b", "fts")], [_r("c", "semantic"), _r("b", "semantic", chunks=[1], score=0.8)])
@@ -187,9 +194,11 @@ def test_item_in_both_lists_ranks_first_and_is_hybrid():
     assert out[0]["type"] == "hybrid"
     assert out[0]["snippet"] == "fts-b" and out[0]["chunks"] == [1] and out[0]["score"] == 0.8
 
+
 def test_rrf_score_formula():
     out = rrf_fuse([_r("a", "fts")], [], k=60)
     assert out[0]["rrf_score"] == 1 / 61
+
 
 def test_empty_inputs():
     assert rrf_fuse([], []) == []
@@ -241,15 +250,21 @@ async def test_blank_query_returns_empty(client):
 - [ ] **Step 1: Write the failing tests** (mock `client._post`, following the pattern in `tests/test_openrouter.py:28-39`)
 
 ```python
-async def test_rerank_reorders_by_llm_scores(): ...
+async def test_rerank_reorders_by_llm_scores():
+    ...
     # items a,b,c; LLM returns {"scores":[{"id":"c","score":9},{"id":"a","score":5},{"id":"b","score":1}]}
     # assert [i["episode_id"] for i in out] == ["c","a","b"] and out[0]["rerank_score"] == 9
 
-async def test_rerank_falls_back_on_bad_json(): ...
+
+async def test_rerank_falls_back_on_bad_json():
+    ...
     # LLM content "not json" -> output order == input order, no exception
 
-async def test_rerank_falls_back_on_exception(): ...
+
+async def test_rerank_falls_back_on_exception():
+    ...
     # _post raises httpx.ReadTimeout -> output order == input order
+
 
 async def test_items_missing_from_llm_reply_keep_relative_order_at_end(): ...
 ```
@@ -287,12 +302,16 @@ In `hybrid_search`, when `rerank_model` is set and the fused list has more than 
 - [ ] **Step 1: Write the failing tests**
 
 ```python
-async def test_embed_batch_sends_dimensions_and_orders_by_index(): ...
+async def test_embed_batch_sends_dimensions_and_orders_by_index():
+    ...
     # response data in order index 1, index 0 -> returned list reordered; payload["dimensions"] == 2048
+
 
 async def test_embed_batch_length_mismatch_raises(): ...
 
-async def test_embed_omits_dimensions_when_none(): ...
+
+async def test_embed_omits_dimensions_when_none():
+    ...
     # "dimensions" not in payload
 ```
 
@@ -332,13 +351,19 @@ The searcher and rag embed `config.query_prefix + query` with `dimensions=config
 
 ```python
 # test_migrations.py
-async def test_chunk_embedding_column_accepts_2048_and_3072(db_session): ...
+async def test_chunk_embedding_column_accepts_2048_and_3072(db_session):
+    ...
     # insert one chunk of each length; both commit without error
-async def test_2048_hnsw_index_exists(db_session): ...
+
+
+async def test_2048_hnsw_index_exists(db_session):
+    ...
     # pg_indexes has ix_chunks_embedding_2048
 
+
 # test_search_api.py
-async def test_semantic_ignores_chunks_of_other_dimension(client, db_session): ...
+async def test_semantic_ignores_chunks_of_other_dimension(client, db_session):
+    ...
     # seed one 3072 chunk (old model) and one 2048 chunk (model="qwen/qwen3-embedding-8b");
     # set Settings embedding_model=qwen..., embedding_dimensions=2048; mock embed_batch -> 2048-d vector;
     # semantic search returns only the 2048 episode and does not raise (Review Focus #3)
@@ -380,18 +405,22 @@ async def test_semantic_ignores_chunks_of_other_dimension(client, db_session): .
 ```python
 from app.services.embedder import build_context_header, CONTEXT_SUMMARY_CHARS
 
+
 def test_header_full():
     h = build_context_header("Pod", "Ep 1", "Kort resumé.")
     assert h == "Podcast: Pod\nEpisode: Ep 1\nSummary: Kort resumé.\n\n"
+
 
 def test_header_without_summary():  # Review Focus #4
     assert build_context_header("Pod", "Ep", None) == "Podcast: Pod\nEpisode: Ep\n\n"
     assert build_context_header("Pod", "Ep", "   ") == "Podcast: Pod\nEpisode: Ep\n\n"
 
+
 def test_header_truncates_summary_on_word_boundary():
     h = build_context_header("P", "E", "ord " * 200)
     summary_line = h.splitlines()[2]
     assert len(summary_line) <= len("Summary: ") + CONTEXT_SUMMARY_CHARS + 1 and summary_line.endswith("…")
+
 
 def test_header_all_empty():
     assert build_context_header(None, None, None) == ""

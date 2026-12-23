@@ -74,24 +74,35 @@ Search-quality work is in a separate plan: `docs/superpowers/plans/2026-12-22-se
 
 ```python
 ADMIN_ROUTES = [
-    ("post", "/api/episodes/process-all-pending"), ("post", "/api/episodes/process-batch"),
-    ("post", "/api/episodes/reset-truncated"), ("post", f"/api/episodes/{UUID}/reset"),
-    ("post", f"/api/episodes/{UUID}/process"), ("get", "/api/episodes/quality-stats"),
-    ("post", "/api/insights/clusters/refresh"), ("post", "/api/insights/topics/create"),
-    ("delete", f"/api/insights/topics/{UUID}"), ("get", "/api/settings"),
+    ("post", "/api/episodes/process-all-pending"),
+    ("post", "/api/episodes/process-batch"),
+    ("post", "/api/episodes/reset-truncated"),
+    ("post", f"/api/episodes/{UUID}/reset"),
+    ("post", f"/api/episodes/{UUID}/process"),
+    ("get", "/api/episodes/quality-stats"),
+    ("post", "/api/insights/clusters/refresh"),
+    ("post", "/api/insights/topics/create"),
+    ("delete", f"/api/insights/topics/{UUID}"),
+    ("get", "/api/settings"),
 ]
+
 
 @pytest.mark.parametrize("method,path", ADMIN_ROUTES)
 async def test_admin_routes_absent_on_portal(portal_client, method, path):
     r = await getattr(portal_client, method)(path)
     assert r.status_code in (404, 405)
 
+
 async def test_portal_search_ignores_out_of_scope_podcast(portal_client_scoped_to_A, seeded_A_and_B):
-    r = await portal_client_scoped_to_A.get("/api/search", params={"q": "shared word", "podcast_ids": str(B_ID), "mode": "fts"})
+    r = await portal_client_scoped_to_A.get(
+        "/api/search", params={"q": "shared word", "podcast_ids": str(B_ID), "mode": "fts"}
+    )
     assert all(x["episode_id"] in A_EPISODE_IDS for x in r.json()["results"])
+
 
 async def test_portal_episode_detail_out_of_scope_is_404(portal_client_scoped_to_A, seeded_A_and_B):
     assert (await portal_client_scoped_to_A.get(f"/api/episodes/{B_EPISODE_ID}")).status_code == 404
+
 
 async def test_empty_portal_scope_sees_everything(portal_client_unscoped, seeded_A_and_B): ...
 ```
@@ -144,10 +155,11 @@ def test_limiter_blocks_after_limit():
     assert lim.hit("ip", now=0) and lim.hit("ip", now=1) and not lim.hit("ip", now=2)
     assert lim.hit("ip", now=61)
 
-async def test_portal_login_locks_after_5_failures(portal_client_with_auth): ...   # 6th attempt -> 429
-async def test_portal_rag_rate_limited(portal_client, mock_rag): ...               # 11th call/min -> 429
-async def test_session_invalid_after_password_change(): ...                         # read_session_token -> None
-async def test_session_expired(): ...                                               # max_age=0 -> None
+
+async def test_portal_login_locks_after_5_failures(portal_client_with_auth): ...  # 6th attempt -> 429
+async def test_portal_rag_rate_limited(portal_client, mock_rag): ...  # 11th call/min -> 429
+async def test_session_invalid_after_password_change(): ...  # read_session_token -> None
+async def test_session_expired(): ...  # max_age=0 -> None
 ```
 
 - [ ] **Step 2: Run the tests and confirm they fail**
@@ -176,7 +188,7 @@ Existing users will be logged out once, because the token format changes. Note t
 
 ```python
 async def test_fts_snippet_is_escaped(client, db_session):
-    await _seed_ready_episode(db_session, text_body='hello <img src=x onerror=alert(1)> world')
+    await _seed_ready_episode(db_session, text_body="hello <img src=x onerror=alert(1)> world")
     await db_session.commit()
     s = (await client.get("/api/search", params={"q": "hello", "mode": "fts"})).json()["results"][0]["snippet"]
     assert "<img" not in s and "&lt;img" in s and "<mark>hello</mark>" in s
@@ -211,14 +223,20 @@ Verify with `grep -n 'x-html' app/templates/*.html`. Every remaining hit must re
 - [ ] **Step 1: Write the failing tests**
 
 ```python
-@pytest.mark.parametrize("url", ["file:///etc/passwd", "http://127.0.0.1/x", "http://10.0.0.5/feed", "http://169.254.169.254/latest"])
+@pytest.mark.parametrize(
+    "url", ["file:///etc/passwd", "http://127.0.0.1/x", "http://10.0.0.5/feed", "http://169.254.169.254/latest"]
+)
 def test_unsafe_urls_rejected(url):
-    with pytest.raises(UnsafeURLError): assert_public_http_url(url)
+    with pytest.raises(UnsafeURLError):
+        assert_public_http_url(url)
 
-async def test_stream_to_file_enforces_cap(httpx_mock, tmp_path): ...   # 2 KB body, max 1 KB -> DownloadTooLargeError, partial file removed
-async def test_upload_rejects_svg(client, portal): ...                  # .svg -> 422
-async def test_upload_rejects_bad_image_type(client, portal): ...       # image_type="../x" -> 422
-async def test_upload_rejects_fake_png(client, portal): ...             # .png with html bytes -> 422
+
+async def test_stream_to_file_enforces_cap(
+    httpx_mock, tmp_path
+): ...  # 2 KB body, max 1 KB -> DownloadTooLargeError, partial file removed
+async def test_upload_rejects_svg(client, portal): ...  # .svg -> 422
+async def test_upload_rejects_bad_image_type(client, portal): ...  # image_type="../x" -> 422
+async def test_upload_rejects_fake_png(client, portal): ...  # .png with html bytes -> 422
 ```
 
 - [ ] **Step 2: Run the tests and confirm they fail**

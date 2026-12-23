@@ -54,6 +54,7 @@ Modul-niveau guard:
 ```python
 _clustering_lock = asyncio.Lock()
 
+
 def is_clustering_running() -> bool:
     return _clustering_lock.locked()
 ```

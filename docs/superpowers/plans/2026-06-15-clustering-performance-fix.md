@@ -207,6 +207,7 @@ async def test_run_clustering_skips_when_already_running(monkeypatch):
     def fake_compute(matrix, min_size):
         called["compute"] = True
         import numpy as np
+
         return np.full(len(matrix), -1)
 
     monkeypatch.setattr(clustering, "compute_clusters", fake_compute)

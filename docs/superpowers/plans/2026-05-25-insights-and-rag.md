@@ -168,11 +168,11 @@ async def run_clustering():
         cluster_count = len(set(labels)) - (1 if -1 in labels else 0)
         logger.info("Clustering: %d episodes, %d clusters, %d noise", len(episode_ids), cluster_count, noise_count)
 
-        await session.execute(delete(EpisodeTopic).where(
-            EpisodeTopic.topic_id.in_(
-                select(TopicCluster.id).where(TopicCluster.source == "auto")
+        await session.execute(
+            delete(EpisodeTopic).where(
+                EpisodeTopic.topic_id.in_(select(TopicCluster.id).where(TopicCluster.source == "auto"))
             )
-        ))
+        )
         await session.execute(delete(TopicCluster).where(TopicCluster.source == "auto"))
         await session.flush()
 
@@ -214,16 +214,22 @@ async def _generate_label(session, chunk_text: str) -> str:
     try:
         api_key = await get_api_key(session)
         async with OpenRouterClient(api_key=api_key) as client:
-            result = await client._post("chat/completions", {
-                "model": "openai/gpt-4o-mini",
-                "messages": [{
-                    "role": "system",
-                    "content": "You generate short topic labels (2-4 words) from podcast transcript excerpts. Respond with ONLY the label, nothing else."
-                }, {
-                    "role": "user",
-                    "content": f"Generate a short topic label for these transcript excerpts:\n\n{chunk_text}"
-                }],
-            })
+            result = await client._post(
+                "chat/completions",
+                {
+                    "model": "openai/gpt-4o-mini",
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "You generate short topic labels (2-4 words) from podcast transcript excerpts. Respond with ONLY the label, nothing else.",
+                        },
+                        {
+                            "role": "user",
+                            "content": f"Generate a short topic label for these transcript excerpts:\n\n{chunk_text}",
+                        },
+                    ],
+                },
+            )
             choices = result.get("choices", [])
             if choices:
                 return choices[0].get("message", {}).get("content", "Unnamed Topic").strip().strip('"')
@@ -291,7 +297,8 @@ async def ask_question(
     podcast_ids: list[str] | None = None,
 ) -> dict:
     semantic_results = await search_semantic(
-        session, question,
+        session,
+        question,
         podcast_ids=podcast_ids,
         limit=20,
     )
@@ -307,12 +314,14 @@ async def ask_question(
     for i, r in enumerate(semantic_results):
         label = f"{r['podcast_title']}, {r.get('published_at', '')[:10]}"
         chunks_text.append(f"Excerpt {i + 1} [{label}]:\n{r['snippet']}")
-        sources.append({
-            "episode_id": r["episode_id"],
-            "episode_title": r["episode_title"],
-            "podcast_title": r["podcast_title"],
-            "published_at": r.get("published_at"),
-        })
+        sources.append(
+            {
+                "episode_id": r["episode_id"],
+                "episode_title": r["episode_title"],
+                "podcast_title": r["podcast_title"],
+                "published_at": r.get("published_at"),
+            }
+        )
 
     chunk_block = "\n\n".join(chunks_text)
     user_message = f"---\n{chunk_block}\n---\nQuestion: {question}"
@@ -322,13 +331,16 @@ async def ask_question(
     api_key = await get_api_key(session)
 
     async with OpenRouterClient(api_key=api_key) as client:
-        result = await client._post("chat/completions", {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": RAG_SYSTEM_PROMPT},
-                {"role": "user", "content": user_message},
-            ],
-        })
+        result = await client._post(
+            "chat/completions",
+            {
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": RAG_SYSTEM_PROMPT},
+                    {"role": "user", "content": user_message},
+                ],
+            },
+        )
 
     choices = result.get("choices", [])
     answer = choices[0].get("message", {}).get("content", "") if choices else "Unable to generate answer."
@@ -383,17 +395,18 @@ async def list_topics(
     db: AsyncSession = Depends(get_db),
 ):
     query = select(
-        TopicCluster.id, TopicCluster.label, TopicCluster.description,
-        TopicCluster.source, TopicCluster.created_at,
+        TopicCluster.id,
+        TopicCluster.label,
+        TopicCluster.description,
+        TopicCluster.source,
+        TopicCluster.created_at,
         func.count(EpisodeTopic.episode_id).label("episode_count"),
     ).outerjoin(EpisodeTopic, EpisodeTopic.topic_id == TopicCluster.id)
 
     if podcast_ids:
         pid_list = podcast_ids.split(",")
         query = query.outerjoin(Episode, Episode.id == EpisodeTopic.episode_id)
-        query = query.where(
-            (EpisodeTopic.episode_id.is_(None)) | (Episode.podcast_id.in_(pid_list))
-        ).distinct()
+        query = query.where((EpisodeTopic.episode_id.is_(None)) | (Episode.podcast_id.in_(pid_list))).distinct()
 
     query = query.group_by(TopicCluster.id).order_by(func.count(EpisodeTopic.episode_id).desc())
     result = await db.execute(query)
@@ -461,9 +474,7 @@ async def cross_series_comparison(
         row = {"topic_id": str(topic.id), "topic": topic.label, "podcasts": {}}
         for p in podcasts:
             total = (
-                await db.execute(
-                    select(func.count(Episode.id)).where(Episode.podcast_id == p.id)
-                )
+                await db.execute(select(func.count(Episode.id)).where(Episode.podcast_id == p.id))
             ).scalar_one() or 1
             matched = (
                 await db.execute(
@@ -533,7 +544,17 @@ git commit -m "feat: add insights API endpoints (topics, comparison, RAG, cluste
 
 In `app/main.py`, after the existing router imports (around line 80), add:
 ```python
-from app.routers import api_podcasts, api_episodes, api_queue, api_search, api_settings, ui, api_portals, api_abs, api_insights
+from app.routers import (
+    api_podcasts,
+    api_episodes,
+    api_queue,
+    api_search,
+    api_settings,
+    ui,
+    api_portals,
+    api_abs,
+    api_insights,
+)
 ```
 
 And after the existing `app.include_router` calls, add:
@@ -1111,12 +1132,15 @@ In `app/portal_server.py`, after the `/episodes/{episode_id}` route, add a new r
 async def portal_insights(request: Request):
     from app.database import async_session
     from app.models.portal import Portal
+
     async with async_session() as session:
         portal = await session.get(Portal, portal_id)
         if not portal:
             return HTMLResponse("Portal not found", status_code=404)
     return templates.TemplateResponse(
-        request, "portal_insights.html", context={"portal": portal},
+        request,
+        "portal_insights.html",
+        context={"portal": portal},
     )
 ```
 
@@ -1124,6 +1148,7 @@ Also register the insights API router on the portal app. After `app.include_rout
 
 ```python
 from app.routers import api_insights
+
 app.include_router(api_insights.router)
 ```
 
@@ -1213,10 +1238,7 @@ async def create_topic(body: dict, db: AsyncSession = Depends(get_db)):
         .group_by(Episode.id)
     )
     for r in rows.all():
-        dist = await db.execute(
-            select(text(f"1.0 - ({embedding_str} <=> :avg_vec)::float"))
-            .params(avg_vec=r.avg_emb)
-        )
+        dist = await db.execute(select(text(f"1.0 - ({embedding_str} <=> :avg_vec)::float")).params(avg_vec=r.avg_emb))
         score = dist.scalar_one()
         if score and score > 0.65:
             db.add(EpisodeTopic(topic_id=topic.id, episode_id=r.id, score=round(score, 3)))

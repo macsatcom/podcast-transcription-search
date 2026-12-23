@@ -492,10 +492,7 @@ async def login_submit(
 ):
     auth.invalidate_main_auth_cache()
     state = await auth.load_main_auth_state(db)
-    ok = (
-        username == state.username
-        and auth.verify_password(password, state.password_hash)
-    )
+    ok = username == state.username and auth.verify_password(password, state.password_hash)
     if not ok:
         return templates.TemplateResponse(
             request,
@@ -510,8 +507,11 @@ async def login_submit(
     token = auth.sign_token(state.secret, {"scope": "main"})
     resp = RedirectResponse(_safe_next(next), status_code=303)
     resp.set_cookie(
-        auth.SESSION_COOKIE, token,
-        httponly=True, samesite="lax", path="/",
+        auth.SESSION_COOKIE,
+        token,
+        httponly=True,
+        samesite="lax",
+        path="/",
     )
     return resp
 
@@ -655,9 +655,7 @@ async def update_auth_settings(body: AuthUpdate, db: AsyncSession = Depends(get_
         await _set_setting(db, auth.AUTH_MAIN_USERNAME, body.username)
     # Update password hash only if a non-empty password was supplied.
     if body.password:
-        await _set_setting(
-            db, auth.AUTH_MAIN_PASSWORD_HASH, auth.hash_password(body.password)
-        )
+        await _set_setting(db, auth.AUTH_MAIN_PASSWORD_HASH, auth.hash_password(body.password))
 
     # Determine effective credentials AFTER the above writes (not yet committed,
     # so read back from session state via get()).
@@ -905,10 +903,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.execute(
-        "ALTER TABLE portals "
-        "ADD COLUMN IF NOT EXISTS auth_enabled BOOLEAN NOT NULL DEFAULT false"
-    )
+    op.execute("ALTER TABLE portals ADD COLUMN IF NOT EXISTS auth_enabled BOOLEAN NOT NULL DEFAULT false")
     op.execute("ALTER TABLE portals ADD COLUMN IF NOT EXISTS auth_username TEXT")
     op.execute("ALTER TABLE portals ADD COLUMN IF NOT EXISTS auth_password_hash TEXT")
 
@@ -983,8 +978,7 @@ async def test_create_portal_with_auth_persists_hash_not_plain(client, db_sessio
 
     # Hash stored, not the raw password.
     row = await db_session.execute(
-        text("SELECT auth_enabled, auth_username, auth_password_hash "
-             "FROM portals WHERE id = :id"),
+        text("SELECT auth_enabled, auth_username, auth_password_hash FROM portals WHERE id = :id"),
         {"id": portal_id},
     )
     enabled, username, pw_hash = row.fetchone()
@@ -1093,22 +1087,31 @@ In `create_portal`, after computing `slug` and before constructing `Portal`, add
 In `update_portal`, extend the handled keys and add password/guard handling. Replace the loop body:
 
 ```python
-    for key in ("title", "port", "podcast_ids", "description", "enabled",
-                "background_image", "secondary_image", "auth_enabled", "auth_username"):
-        if key in body:
-            setattr(portal, key, body[key])
-    # Hash a newly supplied portal password (non-empty only).
-    if body.get("auth_password"):
-        portal.auth_password_hash = auth.hash_password(body["auth_password"])
-    # Lock-out guard: cannot end up enabled without username + a stored hash.
-    if portal.auth_enabled and not (portal.auth_username and portal.auth_password_hash):
-        await db.rollback()
-        raise HTTPException(
-            status_code=400,
-            detail="Set a username and password before enabling portal login.",
-        )
-    await db.commit()
-    return {"status": "updated"}
+for key in (
+    "title",
+    "port",
+    "podcast_ids",
+    "description",
+    "enabled",
+    "background_image",
+    "secondary_image",
+    "auth_enabled",
+    "auth_username",
+):
+    if key in body:
+        setattr(portal, key, body[key])
+# Hash a newly supplied portal password (non-empty only).
+if body.get("auth_password"):
+    portal.auth_password_hash = auth.hash_password(body["auth_password"])
+# Lock-out guard: cannot end up enabled without username + a stored hash.
+if portal.auth_enabled and not (portal.auth_username and portal.auth_password_hash):
+    await db.rollback()
+    raise HTTPException(
+        status_code=400,
+        detail="Set a username and password before enabling portal login.",
+    )
+await db.commit()
+return {"status": "updated"}
 ```
 
 - [ ] **Step 4: Run to verify passing**
@@ -1203,9 +1206,7 @@ def create_app() -> FastAPI:  # noqa: F821  (FastAPI imported below)
                 portal.title,
             )
 
-    auth_enabled, auth_username, auth_password_hash, session_secret, portal_title = (
-        asyncio.run(_load_auth())
-    )
+    auth_enabled, auth_username, auth_password_hash, session_secret, portal_title = asyncio.run(_load_auth())
 
     portal_public = {"/login", "/logout"}
     portal_prefixes = ("/static",)
@@ -1267,8 +1268,7 @@ def create_app() -> FastAPI:  # noqa: F821  (FastAPI imported below)
             return templates.TemplateResponse(
                 request,
                 "login.html",
-                {"title": portal_title, "next_path": _safe_next(next),
-                 "error": "Invalid username or password."},
+                {"title": portal_title, "next_path": _safe_next(next), "error": "Invalid username or password."},
                 status_code=401,
             )
         token = auth.sign_token(session_secret, {"scope": "portal", "id": str(portal_id)})
@@ -1371,7 +1371,8 @@ listed return with the version that includes `main_auth_enabled`:
 @router.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request):
     return templates.TemplateResponse(
-        request, "dashboard.html",
+        request,
+        "dashboard.html",
         context={"main_auth_enabled": await _main_auth_enabled()},
     )
 ```
@@ -1382,7 +1383,8 @@ async def dashboard(request: Request):
 @router.get("/search", response_class=HTMLResponse)
 async def search_page(request: Request):
     return templates.TemplateResponse(
-        request, "search.html",
+        request,
+        "search.html",
         context={"main_auth_enabled": await _main_auth_enabled()},
     )
 ```
@@ -1393,7 +1395,8 @@ async def search_page(request: Request):
 @router.get("/queue", response_class=HTMLResponse)
 async def queue_page(request: Request):
     return templates.TemplateResponse(
-        request, "queue.html",
+        request,
+        "queue.html",
         context={"main_auth_enabled": await _main_auth_enabled()},
     )
 ```
@@ -1404,7 +1407,8 @@ async def queue_page(request: Request):
 @router.get("/admin", response_class=HTMLResponse)
 async def admin_page(request: Request):
     return templates.TemplateResponse(
-        request, "admin.html",
+        request,
+        "admin.html",
         context={"main_auth_enabled": await _main_auth_enabled()},
     )
 ```

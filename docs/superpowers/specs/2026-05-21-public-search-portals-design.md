@@ -71,10 +71,14 @@ Each portal runs as a separate uvicorn process spawned by the main app:
 
 ```python
 proc = await asyncio.create_subprocess_exec(
-    sys.executable, "-m", "uvicorn",
+    sys.executable,
+    "-m",
+    "uvicorn",
     "app.portal_server:create_app",
-    "--host", "0.0.0.0",
-    "--port", str(portal.port),
+    "--host",
+    "0.0.0.0",
+    "--port",
+    str(portal.port),
     env={**os.environ, "PORTAL_ID": str(portal.id)},
 )
 ```
