@@ -59,3 +59,23 @@ def test_max_age_covers_stage_timeouts():
     from app.services.pipeline import STAGE_TIMEOUTS
 
     assert temp_sweep.MAX_TEMP_AGE_SECONDS == sum(STAGE_TIMEOUTS.values()) + 600
+
+
+def test_ensure_audio_temp_dir_keeps_writable_dir(audio_dir):
+    assert temp_sweep.ensure_audio_temp_dir() == str(audio_dir)
+    assert settings.audio_temp_dir == str(audio_dir)
+
+
+def test_ensure_audio_temp_dir_falls_back_when_not_writable(audio_dir, tmp_path, monkeypatch):
+    # e.g. a root-owned bind mount while the container runs as a non-root user
+    audio_dir.chmod(0o500)
+    if os.access(audio_dir, os.W_OK):
+        pytest.skip("running as root; permissions are not enforced")
+    monkeypatch.setattr(temp_sweep.tempfile, "gettempdir", lambda: str(tmp_path))
+    try:
+        resolved = temp_sweep.ensure_audio_temp_dir()
+    finally:
+        audio_dir.chmod(0o700)
+    assert resolved == str(tmp_path / "podcast-audio")
+    assert settings.audio_temp_dir == resolved
+    assert os.access(resolved, os.W_OK)

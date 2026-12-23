@@ -35,7 +35,11 @@ from app.services import notify
 from app.services.clustering import run_clustering
 from app.services.queue_manager import episode_queue
 from app.services.sync import sync_due_sources
-from app.services.temp_sweep import sweep_audio_temp, sweep_stale_audio_temp
+from app.services.temp_sweep import (
+    ensure_audio_temp_dir,
+    sweep_audio_temp,
+    sweep_stale_audio_temp,
+)
 
 setup_logging(log_dir=settings.log_dir)
 logger = logging.getLogger(__name__)
@@ -68,7 +72,7 @@ async def _run_alembic_upgrade() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     os.makedirs(settings.portal_images_dir, exist_ok=True)
-    os.makedirs(settings.audio_temp_dir, exist_ok=True)
+    ensure_audio_temp_dir()
     # No queue work runs yet, so every file left here is an orphan.
     sweep_audio_temp()
     async with engine.begin() as conn:

@@ -1,5 +1,6 @@
 import logging
 import os
+import tempfile
 import time
 
 from app.config import settings
@@ -10,6 +11,32 @@ logger = logging.getLogger(__name__)
 # Anything older than a full pipeline run plus slack is an orphan (e.g. ffmpeg
 # outliving a stage timeout, or a hard crash that skipped every finally).
 MAX_TEMP_AGE_SECONDS = sum(STAGE_TIMEOUTS.values()) + 600
+
+
+def _usable_dir(path: str) -> bool:
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        return False
+    return os.access(path, os.W_OK | os.X_OK)
+
+
+def ensure_audio_temp_dir() -> str:
+    """Make settings.audio_temp_dir point at a writable directory and return it.
+
+    A bind-mounted directory is often owned by root while the app runs as a
+    non-root user; rather than failing every download, fall back to a private
+    directory under the system temp dir.
+    """
+    configured = settings.audio_temp_dir
+    if _usable_dir(configured):
+        return configured
+    fallback = os.path.join(tempfile.gettempdir(), "podcast-audio")
+    if not _usable_dir(fallback):
+        raise RuntimeError(f"No writable audio temp dir: {configured!r} and {fallback!r} both failed")
+    logger.warning("audio_temp_dir %r is not writable by this user; using %r instead", configured, fallback)
+    settings.audio_temp_dir = fallback
+    return fallback
 
 
 def sweep_audio_temp(max_age_seconds: float | None = None) -> tuple[int, int]:
