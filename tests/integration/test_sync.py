@@ -310,7 +310,9 @@ def failing_enqueue(monkeypatch):
     monkeypatch.setattr(episode_queue, "enqueue_episodes", boom)
 
 
-async def test_rss_enqueue_failure_does_not_fail_sync(db_session, podcast, seeded_rss_source, slow_poll, failing_enqueue):
+async def test_rss_enqueue_failure_does_not_fail_sync(
+    db_session, podcast, seeded_rss_source, slow_poll, failing_enqueue
+):
     podcast.auto_process = True
     await db_session.commit()
     r = await sync.sync_source(seeded_rss_source.id)
@@ -341,9 +343,15 @@ async def test_sync_due_enqueues_new_episodes_of_auto_podcasts(db_session, podca
     await db_session.commit()
     auto_id = auto.id
     try:
-        new_auto = Episode(podcast_id=auto.id, guid="n-a", title="n-a", audio_url="https://example.com/n-a.mp3", status="new")
-        err_auto = Episode(podcast_id=auto.id, guid="e-a", title="e-a", audio_url="https://example.com/e-a.mp3", status="error")
-        new_manual = Episode(podcast_id=podcast.id, guid="n-m", title="n-m", audio_url="https://example.com/n-m.mp3", status="new")
+        new_auto = Episode(
+            podcast_id=auto.id, guid="n-a", title="n-a", audio_url="https://example.com/n-a.mp3", status="new"
+        )
+        err_auto = Episode(
+            podcast_id=auto.id, guid="e-a", title="e-a", audio_url="https://example.com/e-a.mp3", status="error"
+        )
+        new_manual = Episode(
+            podcast_id=podcast.id, guid="n-m", title="n-m", audio_url="https://example.com/n-m.mp3", status="new"
+        )
         db_session.add_all([new_auto, err_auto, new_manual])
         await db_session.flush()
         new_auto_id, err_auto_id, new_manual_id = str(new_auto.id), str(err_auto.id), str(new_manual.id)

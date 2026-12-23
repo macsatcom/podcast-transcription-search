@@ -97,8 +97,7 @@ async def test_export_filename_sanitised(client, db_session):
     r = await client.get(f"/api/episodes/{ep.id}/export?format=srt")
     cd = r.headers["content-disposition"]
     assert cd == (
-        'attachment; filename="AEbler_ol_Al.srt"; '
-        "filename*=UTF-8''%C3%86bler%2C%20%C3%B8l%20%26%20%22%C3%85l%22.srt"
+        "attachment; filename=\"AEbler_ol_Al.srt\"; filename*=UTF-8''%C3%86bler%2C%20%C3%B8l%20%26%20%22%C3%85l%22.srt"
     )
 
 
