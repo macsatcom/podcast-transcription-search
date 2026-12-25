@@ -345,6 +345,32 @@ async def test_reembed_newest_first_and_clears_previous_when_done(db_session, co
     assert status["status"] == "idle" and status["cost_so_far"] == 0.0
 
 
+async def test_reembed_error_is_shown_in_status_message(db_session, corpus, monkeypatch):
+    class Client:
+        def __init__(self, api_key=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def embed_batch_with_cost(self, model, texts, dimensions=None):
+            raise RuntimeError("provider exploded")
+
+    monkeypatch.setattr(reembed, "OpenRouterClient", Client)
+    monkeypatch.setattr(reembed, "get_api_key", AsyncMock(return_value="k"))
+    await db_session.execute(text("UPDATE transcript_chunks SET embedding_recipe = NULL"))
+    await db_session.commit()
+
+    await reembed._reembed_loop(NEW)
+
+    status = await reembed.get_status()
+    assert status["status"] == "error"
+    assert "provider exploded" in status["message"]
+
+
 async def test_finish_refuses_while_pending_or_previous_set(client, db_session, corpus):
     resp = await client.post("/api/settings/reembed/finish")
     assert resp.status_code == 409 and "not finished" in resp.json()["detail"]

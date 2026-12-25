@@ -35,8 +35,16 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.14"
+
+      # Same locked versions as the Docker image (uv.lock), so CI tests what ships.
       - name: Install dependencies
-        run: pip install -e '.[dev]'
+        run: |
+          uv sync --locked --extra dev
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Ruff lint (blocking)
         run: ruff check .

@@ -262,6 +262,9 @@ async def _reembed_episode(
         await session.commit()
         raise ValueError(f"Got {sorted(wrong)}-dim embeddings, expected {target_dim}")
     for chunk, embedding in zip(chunks, embeddings, strict=True):
+        # Drop the loaded vector first: comparing it with a new one of another
+        # size (3072 -> 2048) raises in the change check on flush.
+        session.expire(chunk, ["embedding"])
         chunk.embedding = embedding
         chunk.embedding_model = target_model
         chunk.embedding_dim = len(embedding)
@@ -364,6 +367,7 @@ async def _reembed_loop(target_model: str) -> None:
         logger.exception("Re-embed: aborted: %s", e)
         async with async_session() as session:
             await _set_setting(session, STATUS_KEY, "error")
+            await _set_setting(session, MESSAGE_KEY, f"Re-embed failed: {e}"[:500])
             await session.commit()
         await _refresh_progress(target_model, target_dim, total)
 
