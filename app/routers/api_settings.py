@@ -336,6 +336,16 @@ async def list_models(db: AsyncSession = Depends(get_db)):
                     elif cat == "embedding":
                         embedding_set.add(mid)
 
+        # Embedding models are only listed here, not in /models.
+        resp = await client.get(
+            "https://openrouter.ai/api/v1/embeddings/models",
+            headers=headers,
+        )
+        if resp.status_code == 200:
+            for m in resp.json().get("data", []):
+                if mid := m.get("id", ""):
+                    embedding_set.add(mid)
+
     return {
         "transcription": sorted(transcription_models | set(defaults["transcription"])),
         "chat_audio": sorted(chat_audio_set | set(defaults["chat_audio"])),

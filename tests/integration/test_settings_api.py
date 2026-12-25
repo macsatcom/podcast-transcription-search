@@ -140,3 +140,26 @@ async def test_embedding_dimensions_change_triggers_reembed_under_configured_mod
             if row:
                 await db_session.delete(row)
         await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_models_lists_embedding_models_from_embeddings_endpoint(client, db_session, httpx_mock):
+    # OpenRouter lists embedding models only at /embeddings/models, not /models.
+    db_session.add(Setting(key="openrouter_api_key", value="sk-or-test"))
+    await db_session.commit()
+    httpx_mock.add_response(
+        url="https://openrouter.ai/api/v1/models?output_modalities=transcription", json={"data": []}
+    )
+    httpx_mock.add_response(url="https://openrouter.ai/api/v1/models", json={"data": [{"id": "openai/gpt-x"}]})
+    httpx_mock.add_response(
+        url="https://openrouter.ai/api/v1/embeddings/models",
+        json={"data": [{"id": "google/gemini-embedding-2"}, {"id": "mongodb/voyage-4"}]},
+    )
+
+    resp = await client.get("/api/settings/models")
+
+    assert resp.status_code == 200
+    emb = resp.json()["embedding"]
+    assert "google/gemini-embedding-2" in emb
+    assert "mongodb/voyage-4" in emb
+    assert "openai/text-embedding-3-large" in emb
