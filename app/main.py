@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -33,6 +34,7 @@ from app.routers import (
 )
 from app.services import notify
 from app.services.clustering import run_clustering
+from app.services.collation import repair_collation_mismatch_safely
 from app.services.queue_manager import episode_queue
 from app.services.sync import sync_due_sources
 from app.services.temp_sweep import (
@@ -81,6 +83,8 @@ async def lifespan(app: FastAPI):
     # Alembic owns the schema: 0001 builds the baseline on a fresh database and
     # later revisions carry every delta (including one-off data fixes).
     await _run_alembic_upgrade()
+    # In the background: rebuilding text indexes must not delay startup.
+    collation_task = asyncio.create_task(repair_collation_mismatch_safely())
 
     await episode_queue.start()
 
@@ -125,6 +129,7 @@ async def lifespan(app: FastAPI):
         await portal_manager.start_all(portals)
 
     yield
+    collation_task.cancel()
     await portal_manager.stop_all()
     scheduler.shutdown(wait=False)
     await episode_queue.stop()
