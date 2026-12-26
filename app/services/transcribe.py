@@ -9,7 +9,7 @@ from app.services.setting_keys import (
     TRANSCRIPTION_MODEL,
 )
 from app.services.settings_service import SettingsService
-from app.services.whisper_client import transcribe_local, transcribe_self_hosted
+from app.services.whisper_client import detect_audio_language, transcribe_local, transcribe_self_hosted
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +24,8 @@ async def transcribe_audio(session, audio_path: Path) -> tuple[str, dict | None,
 
     if model == "self-hosted-whisper":
         url = await svc.get_str(SELF_HOSTED_WHISPER_URL, DEFAULT_SELF_HOSTED_WHISPER_URL)
-        text, segs = await transcribe_self_hosted(audio_path, url)
+        language = await detect_audio_language(audio_path, url)
+        text, segs = await transcribe_self_hosted(audio_path, url, language=language)
         return text, segs, model, 0.0
 
     api_key = await get_api_key(session)

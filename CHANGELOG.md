@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **Reset failed episodes** — the Queue page has Reset per failed episode and
+  Reset all failed; they go back to new and are held until processed manually.
+- **Repair tools** — `POST /api/episodes/reset-batch` (reset many, held) and
+  `POST /api/episodes/relabel-languages` (fix language labels from the text and
+  re-summarize the changed ones).
 - **Remove from the queue** — remove one, selected or all queued episodes; removed episodes are held and not re-queued automatically until you process them manually (shown with a "held" badge).
 - **Processing concurrency setting** — choose in the admin how many episodes
   are processed at the same time (1–8); changes apply live, without a restart.
@@ -53,6 +58,13 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- **Whisper repetition loops** — self-hosted whisper.cpp is called with
+  `max_context=0` and `suppress_nst`, never translates, and the language is
+  detected on clips from inside the episode (25/50/75 %) instead of the first
+  30 seconds where inserted ads often are another language; when the clips
+  disagree whisper decides per file. A transcript with repetition loops is
+  rejected instead of saved. The language label comes from common words in the
+  whole text, not from counting æ/ø/å.
 - **Re-embed survives rate limits** — embedding requests retry 429 and
   transient 5xx/network errors with backoff (honouring `Retry-After`) instead of
   stopping the whole run on the first refusal.

@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -17,7 +17,10 @@ from app.models.podcast import Podcast
 from app.models.topic import EpisodeTopic
 from app.models.transcript import Transcript, TranscriptChunk
 from app.services.costs import ensure_budget_available
+from app.services.episode_reset import reset_episode
 from app.services.queue_manager import episode_queue
+from app.services.summarize import generate_summary
+from app.services.transcript_quality import detect_text_language
 
 router = APIRouter(prefix="/api/episodes", tags=["episodes"])
 
@@ -338,31 +341,52 @@ async def export_episode(
 
 
 @router.post("/{episode_id}/reset")
-async def reset_episode(
+async def reset_episode_route(
     episode_id: UUID,
     db: AsyncSession = Depends(get_db),
 ):
     episode = await db.get(Episode, episode_id)
     if not episode:
         return {"error": "not found"}
-    # Remove stale topic assignments derived from this transcript.
-    await db.execute(delete(EpisodeTopic).where(EpisodeTopic.episode_id == episode_id))
-    # Delete transcript (TranscriptChunk cascades via FK at DB level or ORM).
-    result = await db.execute(select(Transcript).where(Transcript.episode_id == episode_id))
-    transcript = result.scalar_one_or_none()
-    if transcript:
-        await db.execute(delete(TranscriptChunk).where(TranscriptChunk.transcript_id == transcript.id))
-        await db.delete(transcript)
-    episode.status = "new"
-    episode.error_message = None
-    episode.retry_count = 0
-    episode.next_retry_at = None
-    episode.queue_hold_at = None
-    episode.model_used = None
-    episode.processing_seconds = None
-    episode.cost = None
+    await reset_episode(db, episode)
     await db.commit()
     return {"status": "reset"}
+
+
+class ResetBatchRequest(BaseModel):
+    episode_ids: list[UUID] = Field(max_length=1000)
+    hold: bool = True
+
+
+@router.post("/reset-batch")
+async def reset_batch(req: ResetBatchRequest, db: AsyncSession = Depends(get_db)):
+    """Reset many episodes to `new`; by default held so nothing re-queues them automatically."""
+    episodes = (await db.execute(select(Episode).where(Episode.id.in_(req.episode_ids)))).scalars().all()
+    for episode in episodes:
+        await reset_episode(db, episode, hold=req.hold)
+    await db.commit()
+    return {"reset": len(episodes)}
+
+
+class RelabelRequest(BaseModel):
+    episode_ids: list[UUID] = Field(max_length=1000)
+
+
+@router.post("/relabel-languages")
+async def relabel_languages(req: RelabelRequest, db: AsyncSession = Depends(get_db)):
+    """Recompute the language label from the transcript text; re-summarize the ones that change."""
+    rows = (await db.execute(select(Transcript).where(Transcript.episode_id.in_(req.episode_ids)))).scalars().all()
+    changed = []
+    for transcript in rows:
+        language = detect_text_language(transcript.full_text or "")
+        if language == transcript.detected_language:
+            continue
+        summary, _cost = await generate_summary(db, transcript.full_text, language)
+        changed.append({"episode_id": str(transcript.episode_id), "from": transcript.detected_language, "to": language})
+        transcript.detected_language = language
+        transcript.summary = summary
+    await db.commit()
+    return {"checked": len(rows), "changed": changed}
 
 
 @router.post("/{episode_id}/process")

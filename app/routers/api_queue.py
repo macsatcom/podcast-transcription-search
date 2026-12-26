@@ -8,6 +8,7 @@ from sqlalchemy.orm import joinedload
 
 from app.database import get_db
 from app.models.episode import Episode
+from app.services.episode_reset import reset_episode
 from app.services.queue_manager import RUNNING_STATUSES, episode_queue
 
 router = APIRouter(prefix="/api", tags=["queue"])
@@ -110,3 +111,13 @@ async def remove_from_queue(body: RemoveRequest):
 async def clear_queue():
     removed = await episode_queue.clear()
     return {"status": "cleared", "removed": removed}
+
+
+@router.post("/queue/reset-failed")
+async def reset_failed(db: AsyncSession = Depends(get_db)):
+    """Reset every failed episode to `new`, held: it waits until processed manually."""
+    episodes = (await db.execute(select(Episode).where(Episode.status == "error"))).scalars().all()
+    for episode in episodes:
+        await reset_episode(db, episode, hold=True)
+    await db.commit()
+    return {"reset": len(episodes)}

@@ -288,3 +288,38 @@ async def test_saved_search_check_failure_does_not_affect_pipeline(tmp_path):
             else:
                 c.close()
         assert mock_episode.status == "ready"
+
+
+@pytest.mark.asyncio
+async def test_pipeline_rejects_a_looping_transcript(tmp_path):
+    from contextlib import ExitStack
+
+    audio = tmp_path / "audio.bin"
+    audio.write_bytes(b"fake audio")
+    episode = _rss_episode()
+    looping = "So today we talk about the war. " * 30 + " børn og de gamle" * 1500
+    with ExitStack() as stack:
+        adapter, transcribe, summarize = _pipeline_mocks(stack, episode)
+        adapter.fetch_audio.return_value = audio
+        transcribe.return_value = (looping, [], "self-hosted-whisper", 0.0)
+        await process_episode(episode.id)
+    assert episode.status == "error"
+    assert "repetition loop" in episode.error_message
+    summarize.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pipeline_labels_language_by_words_not_letters(tmp_path):
+    from contextlib import ExitStack
+
+    audio = tmp_path / "audio.bin"
+    audio.write_bytes(b"fake audio")
+    episode = _rss_episode()
+    # Real case: Danish episodes without many æ/ø/å were labelled "english".
+    danish = "Det er en god vin, og den er ikke dyr. Vi har den med i dag, og jeg kan godt lide den. " * 40
+    with ExitStack() as stack:
+        adapter, transcribe, summarize = _pipeline_mocks(stack, episode)
+        adapter.fetch_audio.return_value = audio
+        transcribe.return_value = (danish, [], "m", 0.0)
+        await process_episode(episode.id)
+    assert summarize.await_args.args[2] == "danish"

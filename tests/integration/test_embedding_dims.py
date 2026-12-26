@@ -102,7 +102,7 @@ async def test_pipeline_indexes_episode_under_2048_config(db_session, committed,
         patch("app.services.embedder.OpenRouterClient") as client_cls,
     ):
         adapter_cls.return_value.fetch_audio = AsyncMock(return_value=tmp_path / "missing.bin")
-        transcribe.return_value = ("ord " * 600, [], "whisper", 0.0)
+        transcribe.return_value = (" ".join(f"ord{i}" for i in range(600)), [], "whisper", 0.0)
         summarize.return_value = ("summary", 0.0)
         client = _fake_client(client_cls)
         client.embed_batch_with_cost = AsyncMock(side_effect=lambda m, batch, d: ([[0.1] * d for _ in batch], 0.01))
@@ -191,7 +191,7 @@ async def test_pipeline_rejects_wrong_length_vectors_before_insert(db_session, c
             patch("app.services.embedder.OpenRouterClient") as client_cls,
         ):
             adapter_cls.return_value.fetch_audio = AsyncMock(return_value=tmp_path / "missing.bin")
-            transcribe.return_value = ("ord " * 600, [], "whisper", 0.0)
+            transcribe.return_value = (" ".join(f"ord{i}" for i in range(600)), [], "whisper", 0.0)
             summarize.return_value = ("summary", 0.0)
             # Provider ignores `dimensions` and returns its native size.
             _fake_client(client_cls).embed_batch_with_cost = AsyncMock(

@@ -28,8 +28,15 @@ from app.services.setting_keys import DEFAULT_SUMMARIZATION_MODEL, SUMMARIZATION
 from app.services.settings_service import SettingsService
 from app.services.summarize import generate_summary
 from app.services.transcribe import transcribe_audio
+from app.services.transcript_quality import detect_text_language, is_looping, loop_stats
 
 logger = logging.getLogger(__name__)
+
+
+class TranscriptRejected(Exception):
+    """The transcript failed a quality check; retrying the same model would repeat it."""
+
+
 # Structured JSON Lines event log — written to transcription_events.jsonl when
 # log_dir is configured.  Pipeline code uses this logger for key lifecycle events
 # so they are easy to grep/analyse in bulk.
@@ -176,8 +183,13 @@ async def process_episode(episode_id):
             t2 = time.monotonic()
             logger.info("EPISODE %s: transcribe took %.0fs", episode_id, t2 - t1)
 
-            da_chars = sum(1 for c in full_text if c in "\u00e6\u00f8\u00e5\u00c6\u00d8\u00c5")
-            language = "danish" if da_chars > max(3, len(full_text) * 0.005) else "english"
+            if is_looping(full_text):
+                share, repeats = loop_stats(full_text)
+                raise TranscriptRejected(
+                    f"Transcript rejected: repetition loop in {share:.0%} of the text "
+                    f"(one phrase repeated {repeats}x) from {model_used}"
+                )
+            language = detect_text_language(full_text)
 
             result = await session.execute(select(Transcript).where(Transcript.episode_id == episode.id))
             existing = result.scalar_one_or_none()
