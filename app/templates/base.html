@@ -632,7 +632,8 @@
     <a href="/" class="nav-link active" id="nav-dashboard">Dashboard</a>
     <a href="/queue" class="nav-link" id="nav-queue">Queue</a>
     <a href="/search" class="nav-link" id="nav-search">Search &amp; Insights</a>
-    <a href="/admin" class="nav-link" id="nav-admin">Admin</a>
+    <a href="/admin" class="nav-link" id="nav-admin">Settings</a>
+    <a href="/admin/status" class="nav-link" id="nav-status">Status</a>
     {% if main_auth_enabled %}
     <form method="post" action="/logout" style="margin-left:auto;">
       <button type="submit" class="nav-link" style="background:none;border:none;cursor:pointer;">Log out</button>
@@ -671,7 +672,8 @@
       if (path === '/' || path === '') el.id === 'nav-dashboard' ? el.classList.add('active') : null;
       if (path.startsWith('/queue')) document.getElementById('nav-queue').classList.add('active');
       if (path.startsWith('/search') || path.startsWith('/insights')) document.getElementById('nav-search').classList.add('active');
-      if (path.startsWith('/admin')) document.getElementById('nav-admin').classList.add('active');
+      if (path.startsWith('/admin/status')) document.getElementById('nav-status').classList.add('active');
+      else if (path.startsWith('/admin')) document.getElementById('nav-admin').classList.add('active');
       if (path.startsWith('/podcasts') || path.startsWith('/library') || path === '/')
         document.getElementById('nav-dashboard').classList.add('active');
     });

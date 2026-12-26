@@ -34,6 +34,10 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- **Admin split into Settings and Status** — Settings holds configuration
+  (OpenRouter split into Models, Search and Processing); the new Status page
+  (`/admin/status`) shows costs and budget, re-embed progress, health and data
+  quality.
 - **Search ordering** — in auto mode, results are ranked by RRF instead of
   raw scores. Reranking is skipped once the monthly budget is reached.
 - **Keyword search syntax** — queries use web-search syntax: `"exact phrase"`,
@@ -49,6 +53,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- **Postgres image updates** — a collation version mismatch after a `pgvector`
+  image update is repaired automatically at startup (text indexes rebuilt,
+  version recorded); no manual database commands needed.
+- **Embedding model switch** — re-embedding to a model with another vector size
+  (e.g. 3072 → 2048) no longer fails on the first batch, and a failed re-embed
+  now shows its error in the admin.
 - **Embedding model list** — the admin model picker now lists all OpenRouter
   embedding models (fetched from `/embeddings/models`), not only
   `text-embedding-3-large`.

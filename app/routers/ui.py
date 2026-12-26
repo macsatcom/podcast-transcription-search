@@ -77,6 +77,15 @@ async def admin_page(request: Request):
     )
 
 
+@router.get("/admin/status", response_class=HTMLResponse)
+async def admin_status_page(request: Request):
+    return templates.TemplateResponse(
+        request,
+        "admin_status.html",
+        context={"main_auth_enabled": await _main_auth_enabled()},
+    )
+
+
 @router.get("/insights", response_class=HTMLResponse)
 async def insights_redirect():
     return RedirectResponse(url="/search#insights", status_code=302)

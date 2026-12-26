@@ -1,0 +1,188 @@
+{% extends "base.html" %}
+{% block content %}
+<div x-data="adminView()" x-init="loadStatus()">
+  <h1 class="page-title mb-6">Status</h1>
+
+  <div class="flex flex-col gap-6" style="max-width:720px;">
+
+    <!-- Costs -->
+    <div class="card" style="padding:20px;" x-data="costsPanel()">
+      <h2 class="section-title mb-3">Costs</h2>
+      <p class="badge badge-red mb-3" x-show="capped">Monthly budget reached: processing paused. Manually queued items must be queued again after the cap is raised.</p>
+      <p class="text-xs text-red" x-show="error" x-text="error"></p>
+      <p class="text-sm text-secondary mb-3" x-text="summary"></p>
+      <div class="flex flex-col gap-2">
+        <template x-for="m in months" :key="m.month">
+          <div class="text-sm">
+            <div class="flex justify-between gap-3">
+              <span x-text="m.month"></span>
+              <span x-text="usd(m.total)"></span>
+            </div>
+            <template x-for="p in m.by_podcast" :key="p.podcast_id">
+              <div class="flex justify-between gap-3 text-xs text-tertiary" style="padding-left:12px;">
+                <span class="truncate" x-text="p.title"></span>
+                <span x-text="usd(p.amount)"></span>
+              </div>
+            </template>
+          </div>
+        </template>
+      </div>
+      <div class="flex items-end gap-2 mt-4">
+        <div class="flex-1">
+          <label class="text-xs text-secondary">Monthly budget (USD, empty or 0 = no cap)</label>
+          <input type="text" inputmode="decimal" x-model="budget" class="input" placeholder="No cap">
+        </div>
+        <button @click="saveBudget()" class="btn btn-sm">Save</button>
+      </div>
+      <p class="text-xs text-tertiary mt-2">Episodes already running finish, so the cap can be exceeded by up to one episode per processing slot ("Episodes processed at the same time").</p>
+      <p class="text-xs text-tertiary" x-show="message" x-text="message"></p>
+    </div>
+
+    <!-- Re-embed -->
+    <div class="card" style="padding:20px;">
+      <h2 class="section-title mb-3">Embedding re-embed</h2>
+              <div class="text-xs text-secondary" x-text="'Status: ' + reembedStatusLabel()"></div>
+              <template x-if="reembed.previous_model">
+                <div class="text-xs text-secondary" x-text="'Migrating from ' + reembed.previous_model + ' (' + reembed.previous_dimensions + ') — search reads both until done'"></div>
+              </template>
+              <template x-if="reembed.target_model">
+                <div class="text-xs text-secondary" x-text="'Target: ' + reembed.target_model + ' · progress ' + reembed.progress"></div>
+              </template>
+              <template x-if="reembed.eta_seconds !== null && reembed.eta_seconds !== undefined">
+                <div class="text-xs text-secondary" x-text="'ETA: ' + formatEta(reembed.eta_seconds)"></div>
+              </template>
+              <template x-if="reembed.cost_so_far !== null && reembed.cost_so_far !== undefined">
+                <div class="text-xs text-secondary" x-text="'Cost so far: $' + reembed.cost_so_far.toFixed(4)"></div>
+              </template>
+              <template x-if="reembed.status === 'paused'">
+                <div class="text-xs" style="color:var(--danger);">Paused: monthly budget reached. Resumes automatically when the budget allows, or resume now.</div>
+              </template>
+              <template x-if="reembed.status === 'error'">
+                <div class="text-xs" style="color:var(--danger);">Re-embed run failed. See the message below, then resume.</div>
+              </template>
+              <template x-if="reembed.status === 'interrupted'">
+                <div class="text-xs" style="color:var(--danger);">The server restarted mid-run. Resume to continue.</div>
+              </template>
+              <template x-if="reembed.message">
+                <div class="text-xs" style="color:var(--danger);" x-text="reembed.message"></div>
+              </template>
+              <template x-if="reembed.vacuum && reembed.vacuum !== 'idle'">
+                <div class="text-xs text-secondary" x-text="'VACUUM ANALYZE: ' + reembed.vacuum"></div>
+              </template>
+              <div class="flex items-center gap-3" style="margin-top:8px;">
+                <template x-if="['running', 'paused', 'interrupted', 'error'].includes(reembed.status)">
+                  <button @click="cancelReembed()" class="btn btn-secondary">Cancel</button>
+                </template>
+                <template x-if="reembed.status !== 'running'">
+                  <button @click="startReembed()" class="btn btn-secondary" x-text="reembed.status === 'idle' ? 'Re-embed now' : 'Resume'"></button>
+                </template>
+                <template x-if="reembed.status === 'idle' && !reembed.previous_model">
+                  <button @click="finishCutover()" class="btn btn-secondary">Finish cutover</button>
+                </template>
+              </div>
+              <div class="text-xs text-secondary" style="margin-top:4px;" x-text="cutoverMessage"></div>
+            </div>
+
+    <!-- Health -->
+    <div class="card" style="padding:20px;" x-data="healthPanel()">
+      <div class="flex items-center justify-between gap-3 mb-3">
+        <h2 class="section-title">Health</h2>
+        <div class="flex items-center gap-2">
+          <button @click="load()" :disabled="busy" class="btn btn-sm">Refresh</button>
+          <button @click="retryAllTransient()" :disabled="busy || !transient.length" class="btn btn-primary btn-sm"
+                  x-text="'Retry all transient (' + transient.length + ')'"></button>
+        </div>
+      </div>
+      <p class="text-xs text-red" x-show="error" x-text="error"></p>
+      <p class="text-xs text-tertiary" x-show="message" x-text="message"></p>
+      <p class="text-sm text-secondary" x-show="!error && !sources.length && !episodes.length">All sources and episodes are healthy.</p>
+
+      <div x-show="sources.length" class="flex flex-col gap-2 mt-2">
+        <h3 class="text-xs font-medium text-secondary">Failing sources</h3>
+        <template x-for="s in sources" :key="s.id">
+          <div class="flex items-center justify-between gap-3 text-sm">
+            <span class="truncate" x-text="s.podcast_title"></span>
+            <span class="badge badge-red" style="flex-shrink:0;" :title="s.last_error || ''" x-text="sourceHealth(s)"></span>
+          </div>
+        </template>
+      </div>
+
+      <div x-show="episodes.length" class="flex flex-col gap-2 mt-4">
+        <h3 class="text-xs font-medium text-secondary">Failed episodes <span class="text-tertiary" x-text="'(' + countText + ')'"></span></h3>
+        <template x-for="ep in episodes" :key="ep.id">
+          <div class="flex items-start justify-between gap-3 text-sm">
+            <div style="min-width:0;">
+              <a :href="'/episodes/' + ep.id" class="truncate" style="display:block;" x-text="ep.title"></a>
+              <div class="text-xs text-tertiary" x-text="ep.podcast_title"></div>
+              <div class="text-xs text-red" x-show="ep.error_message" x-text="ep.error_message"></div>
+              <div class="text-xs text-tertiary" x-show="retryLabel(ep)" x-text="retryLabel(ep)"></div>
+              <span x-show="ep.queue_hold_at" class="badge badge-gray" title="Removed from the queue; not processed automatically until you process it">held</span>
+            </div>
+            <div style="flex-shrink:0;">
+              <button x-show="ep.status === 'error'" @click="retry(ep)" :disabled="busy" class="btn btn-sm">Retry</button>
+              <span x-show="ep.status === 'unavailable'" class="badge badge-gray"
+                    title="Audio is not available in Audiobookshelf yet; the next sync re-checks it.">Unavailable – rechecked on sync</span>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+
+    <!-- Data Quality -->
+    <div class="card" style="padding:20px;max-width:720px;">
+      <h2 class="section-title mb-3">Data Quality &mdash; Transcription Completeness</h2>
+      <div x-show="qualityLoading" class="flex items-center gap-2 text-sm text-secondary">
+        <div class="spinner"></div> Loading&hellip;
+      </div>
+      <template x-if="!qualityLoading && qualityStats.length > 0">
+        <div style="overflow-x:auto;">
+          <table style="width:100%;border-collapse:collapse;font-size:0.8125rem;">
+            <thead>
+              <tr style="border-bottom:1px solid var(--border-subtle);color:var(--text-secondary);">
+                <th style="text-align:left;padding:4px 8px 6px 0;">Podcast</th>
+                <th style="text-align:right;padding:4px 8px 6px;">Transcribed</th>
+                <th style="text-align:right;padding:4px 8px 6px;">Avg WPM</th>
+                <th style="text-align:right;padding:4px 8px 6px;">Below 80 wpm</th>
+                <th style="text-align:right;padding:4px 8px 6px;">Below 120 wpm</th>
+                <th style="padding:4px 0 6px 8px;"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <template x-for="row in qualityStats" :key="row.podcast_id">
+                <tr style="border-bottom:1px solid var(--border-subtle);">
+                  <td style="padding:5px 8px 5px 0;font-weight:500;" x-text="row.podcast_title"></td>
+                  <td style="text-align:right;padding:5px 8px;color:var(--text-secondary);" x-text="row.transcribed.toLocaleString()"></td>
+                  <td style="text-align:right;padding:5px 8px;"
+                      :style="row.avg_wpm < 80 ? 'color:#f87171;font-weight:600;' : row.avg_wpm < 120 ? 'color:#fbbf24;font-weight:600;' : 'color:var(--text-accent);'"
+                      x-text="row.avg_wpm !== null ? row.avg_wpm + ' wpm' : '—'"></td>
+                  <td style="text-align:right;padding:5px 8px;"
+                      :style="row.below_80_pct > 40 ? 'color:#f87171;' : 'color:var(--text-secondary);'"
+                      x-text="row.below_80 + ' (' + row.below_80_pct + '%)'"></td>
+                  <td style="text-align:right;padding:5px 8px;"
+                      :style="row.below_120_pct > 30 ? 'color:#fbbf24;' : 'color:var(--text-secondary);'"
+                      x-text="row.below_120 + ' (' + row.below_120_pct + '%)'"></td>
+                  <td style="padding:5px 0 5px 8px;">
+                    <a :href="'/podcasts/' + row.podcast_id" class="btn btn-ghost btn-sm" style="font-size:0.75rem;">Manage</a>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+          <p class="text-xs text-secondary" style="margin-top:8px;">
+            WPM proxy: <code>word_count / (duration_min)</code>. Below 120&nbsp;wpm suggests a truncated transcript.
+            Click <strong>Manage</strong> &rarr; <strong>Truncated</strong> tab to bulk reset.
+          </p>
+        </div>
+      </template>
+      <div x-show="!qualityLoading && qualityStats.length === 0" class="text-sm text-secondary">
+        No transcribed episodes found.
+      </div>
+    </div>
+  </div>
+
+  {% include "_reembed_confirm.html" %}
+</div>
+
+<script src="/static/js/sync.js"></script>
+<script src="/static/js/admin.js"></script>
+{% endblock %}

@@ -1,0 +1,22 @@
+  <template x-if="confirm.open">
+    <div style="position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:50;">
+      <div class="card" style="background:var(--bg-primary);max-width:480px;padding:24px;border-radius:12px;">
+        <h3 class="text-lg font-semibold" style="margin-bottom:8px;">Re-embed all transcripts?</h3>
+        <p class="text-sm text-secondary" style="margin-bottom:12px;">
+          Re-embedding under <span class="font-medium" x-text="confirm.target"></span> covers
+          <span class="font-medium" x-text="confirm.chunks"></span> chunks across
+          <span class="font-medium" x-text="confirm.episodes"></span> episodes
+          (<span x-text="confirm.tokens"></span> tokens, est. cost
+          <span class="font-medium" x-text="confirm.cost === null ? 'unknown' : '$' + confirm.cost.toFixed(4)"></span>).
+          Runs in the background, most recent episodes first; search keeps finding old episodes meanwhile.
+        </p>
+        <template x-if="confirm.exceedsBudget">
+          <p class="text-sm" style="color:var(--danger);margin-bottom:12px;" x-text="'Exceeds the remaining monthly budget ($' + confirm.budgetRemaining.toFixed(2) + '): the run will pause at the cap.'"></p>
+        </template>
+        <div class="flex items-center gap-3" style="justify-content:flex-end;">
+          <button @click="cancelConfirm()" class="btn btn-secondary">Cancel</button>
+          <button @click="confirmReembed()" class="btn btn-primary">Re-embed</button>
+        </div>
+      </div>
+    </div>
+  </template>

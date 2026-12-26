@@ -5,26 +5,182 @@
 
   <div class="flex flex-col gap-6" style="max-width:560px;">
 
-    <!-- Authentication (main site) -->
+    <!-- OpenRouter -->
     <div class="card" style="padding:20px;">
-      <h2 class="section-title mb-3">Authentication</h2>
+      <h2 class="section-title mb-3">OpenRouter</h2>
       <div class="flex flex-col gap-3">
-        <label class="flex items-center gap-3 text-sm cursor-pointer">
-          <input type="checkbox" x-model="auth.enabled" class="checkbox">
-          <span class="font-medium">Require login for this admin site</span>
-        </label>
         <div>
-          <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Username</label>
-          <input type="text" x-model="auth.username" class="input" placeholder="admin">
-        </div>
-        <div>
-          <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Password</label>
-          <input type="password" x-model="auth.password" class="input" :placeholder="auth.hasPassword ? '•••• (unchanged)' : 'Set a password'">
+          <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">API Key</label>
+          <input type="password" x-model="apiKey" class="input" :placeholder="apiKeyHint ? '••••' + apiKeyHint.slice(-4) : 'sk-...'">
         </div>
         <div class="flex items-center gap-3">
-          <button @click="saveAuth()" :disabled="auth.saving" class="btn btn-primary" x-text="auth.saving ? 'Saving...' : 'Save'"></button>
-          <span x-text="auth.status" class="text-sm font-medium" :class="auth.ok ? 'text-accent' : 'text-red'"></span>
+          <button @click="saveSettings()" :disabled="saving" class="btn btn-primary" x-text="saving ? 'Saving...' : 'Save & Load Models'"></button>
+          <span x-text="saveStatus" class="text-sm font-medium text-accent"></span>
         </div>
+
+        <template x-if="!modelsLoaded && modelsLoading">
+          <div class="flex items-center gap-3 text-sm text-secondary mt-2">
+            <div class="spinner"></div> Loading models...
+          </div>
+        </template>
+
+        <p x-show="loadError" x-text="loadError" class="text-sm text-red mt-2"></p>
+      </div>
+    </div>
+
+    <template x-if="modelsLoaded">
+      <div class="flex flex-col gap-6">
+      <div class="card" style="padding:20px;">
+        <h2 class="section-title mb-3">Models</h2>
+        <div class="flex flex-col gap-3">
+            <div>
+              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Transcription Model</label>
+              <select x-model="transcriptionModel" class="select w-full" style="border-radius:6px;">
+                <option value="">Select model...</option>
+                <optgroup label="Local">
+                  <option value="local-whisper">local-whisper (indbygget)</option>
+                  <option value="self-hosted-whisper">self-hosted-whisper (ekstern)</option>
+                </optgroup>
+                <optgroup label="OpenRouter Audio">
+                  <template x-for="m in models.chat_audio" :key="m">
+                    <option :value="m" x-text="m"></option>
+                  </template>
+                </optgroup>
+                <optgroup label="OpenRouter Transcription">
+                  <template x-for="m in models.transcription" :key="m">
+                    <option :value="m" x-text="m"></option>
+                  </template>
+                </optgroup>
+              </select>
+            </div>
+            <div>
+              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Summarization Model</label>
+              <select x-model="summarizationModel" class="select w-full" style="border-radius:6px;">
+                <option value="">Select model...</option>
+                <template x-for="m in models.chat" :key="m">
+                  <option :value="m" x-text="m"></option>
+                </template>
+              </select>
+            </div>
+        </div>
+      </div>
+      <div class="card" style="padding:20px;">
+        <h2 class="section-title mb-3">Search</h2>
+        <div class="flex flex-col gap-3">
+            <div>
+              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Embedding Model</label>
+              <select x-model="embeddingModel" class="select w-full" style="border-radius:6px;">
+                <option value="">Select model...</option>
+                <template x-for="m in models.embedding" :key="m">
+                  <option :value="m" x-text="m"></option>
+                </template>
+              </select>
+              <p class="text-xs text-secondary" style="margin-top:4px;">
+                Changing this re-embeds every transcript chunk in the background. You'll be asked to confirm.
+              </p>
+            </div>
+            <div>
+              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Embedding Dimensions</label>
+              <select x-model="embeddingDimensions" class="select w-full" style="border-radius:6px;">
+                <option value="">Default (3072 for openai/text-embedding-3-large, else 2048)</option>
+                <option value="3072">3072</option>
+                <option value="2048">2048</option>
+              </select>
+              <p class="text-xs text-secondary" style="margin-top:4px;">
+                Existing chunks keep the size they were embedded with. Setting 2048 for openai/text-embedding-3-large no longer matches existing chunks until they are re-embedded.
+              </p>
+            </div>
+            <div>
+              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Embedding Query Prefix</label>
+              <textarea x-model="embeddingQueryPrefix" class="input w-full" rows="2" style="border-radius:6px;"></textarea>
+              <p class="text-xs text-secondary" style="margin-top:4px;">
+                Optional. Added in front of search queries only, never transcripts. For Qwen3 embeddings, e.g.: <code>Instruct: Given a podcast search query, retrieve relevant transcript passages</code> then a new line with <code>Query: </code>
+              </p>
+            </div>
+            <div>
+              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Rerank Model</label>
+              <input type="text" x-model="rerankModel" class="input w-full" placeholder="google/gemini-3.8-flash" style="border-radius:6px;">
+              <p class="text-xs text-secondary" style="margin-top:4px;">
+                Optional. An OpenRouter chat model that reorders the top 30 search results, e.g. google/gemini-3.8-flash. Leave empty to disable. Each search costs one model call.
+              </p>
+              <label class="text-xs text-secondary" style="display:flex;align-items:center;gap:6px;margin-top:6px;">
+                <input type="checkbox" x-model="rerankPortal">
+                Also rerank public portal searches
+              </label>
+              <p class="text-xs text-secondary" style="margin-top:4px;">
+                Each portal search makes one paid call. At most 2 run at a time; extra searches use the normal ranking.
+              </p>
+            </div>
+            <div>
+              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">
+                Semantic distance threshold
+                <span class="text-secondary" x-text="'(' + semanticThreshold + ')'"></span>
+              </label>
+              <input type="range" min="0.40" max="0.85" step="0.01" x-model.number="semanticThreshold" class="w-full">
+              <p class="text-xs text-secondary" style="margin-top:4px;">
+                Lower = stricter (fewer, more relevant hits). Sweet spot 0.60&ndash;0.70 for text-embedding-3-large. Default 0.65.
+              </p>
+            </div>
+            <template x-if="reembed.status !== 'idle' || reembed.previous_model">
+              <p class="text-xs" style="color:var(--danger);">
+                Re-embed <span x-text="reembedStatusLabel()"></span> &middot; <span x-text="reembed.progress"></span> &mdash;
+                <a href="/admin/status" class="text-accent">see Status</a>
+              </p>
+            </template>
+        </div>
+      </div>
+      <div class="card" style="padding:20px;">
+        <h2 class="section-title mb-3">Processing</h2>
+        <div class="flex flex-col gap-3">
+            <div>
+              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Episodes processed at the same time</label>
+              <select x-model="maxConcurrent" class="select w-full" style="border-radius:6px;">
+                <option value="">Default (server setting)</option>
+                <template x-for="n in [1, 2, 3, 4, 5, 6, 7, 8]" :key="n">
+                  <option :value="String(n)" x-text="n"></option>
+                </template>
+              </select>
+              <p class="text-xs text-secondary" style="margin-top:4px;">
+                Cloud transcription: more runs in parallel, cost per episode is unchanged. Each run uses CPU (ffmpeg), temporary disk (up to ~4 GB for long audiobooks) and memory. The monthly budget cap can be exceeded by up to one episode per slot.
+              </p>
+              <p class="text-xs" style="margin-top:4px;color:var(--danger);" x-show="['local-whisper', 'self-hosted-whisper'].includes(transcriptionModel) && Number(maxConcurrent) > 1">
+                Local Whisper usually gets slower per episode with more than 1 at a time.
+              </p>
+            </div>
+            <div>
+              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Self-hosted Whisper URL</label>
+              <input type="text" x-model="selfHostedUrl" class="input" placeholder="http://192.168.1.100:9000">
+            </div>
+        </div>
+      </div>
+        <div class="flex items-center gap-3">
+          <button @click="saveModels()" class="btn btn-primary">Save Model Choices</button>
+          <span x-text="modelSaveStatus" class="text-sm font-medium text-accent"></span>
+        </div>
+      </div>
+    </template>
+
+    <!-- Sync -->
+    <div class="card" style="padding:20px;" x-data="syncAll()">
+      <h2 class="section-title mb-3">Sources</h2>
+      <div class="flex items-center gap-3">
+        <button @click="start()" :disabled="running" class="btn btn-primary btn-sm">
+          <span x-show="running" class="spinner" style="width:10px;height:10px;"></span>
+          <span x-text="running ? 'Syncing...' : 'Sync all'"></span>
+        </button>
+        <span class="text-xs text-tertiary" x-text="errorText || summary" :class="errorText && 'text-red'"></span>
+      </div>
+      <div class="flex flex-col gap-2 mt-4" x-show="status && status.sources.length">
+        <template x-for="s in (status ? status.sources : [])" :key="s.id">
+          <div class="flex items-center justify-between gap-3 text-sm">
+            <span class="truncate" x-text="s.podcast_title"></span>
+            <span class="flex items-center gap-2" style="flex-shrink:0;">
+              <span class="badge badge-gray" x-text="s.source_type"></span>
+              <span class="badge" :class="s.consecutive_failures ? 'badge-red' : 'badge-green'"
+                    :title="s.last_error || ''" x-text="sourceHealth(s)"></span>
+            </span>
+          </div>
+        </template>
       </div>
     </div>
 
@@ -66,108 +222,6 @@
       </div>
     </div>
 
-    <!-- Sync -->
-    <div class="card" style="padding:20px;" x-data="syncAll()">
-      <h2 class="section-title mb-3">Sources</h2>
-      <div class="flex items-center gap-3">
-        <button @click="start()" :disabled="running" class="btn btn-primary btn-sm">
-          <span x-show="running" class="spinner" style="width:10px;height:10px;"></span>
-          <span x-text="running ? 'Syncing...' : 'Sync all'"></span>
-        </button>
-        <span class="text-xs text-tertiary" x-text="errorText || summary" :class="errorText && 'text-red'"></span>
-      </div>
-      <div class="flex flex-col gap-2 mt-4" x-show="status && status.sources.length">
-        <template x-for="s in (status ? status.sources : [])" :key="s.id">
-          <div class="flex items-center justify-between gap-3 text-sm">
-            <span class="truncate" x-text="s.podcast_title"></span>
-            <span class="flex items-center gap-2" style="flex-shrink:0;">
-              <span class="badge badge-gray" x-text="s.source_type"></span>
-              <span class="badge" :class="s.consecutive_failures ? 'badge-red' : 'badge-green'"
-                    :title="s.last_error || ''" x-text="sourceHealth(s)"></span>
-            </span>
-          </div>
-        </template>
-      </div>
-    </div>
-
-    <!-- Health -->
-    <div class="card" style="padding:20px;" x-data="healthPanel()">
-      <div class="flex items-center justify-between gap-3 mb-3">
-        <h2 class="section-title">Health</h2>
-        <div class="flex items-center gap-2">
-          <button @click="load()" :disabled="busy" class="btn btn-sm">Refresh</button>
-          <button @click="retryAllTransient()" :disabled="busy || !transient.length" class="btn btn-primary btn-sm"
-                  x-text="'Retry all transient (' + transient.length + ')'"></button>
-        </div>
-      </div>
-      <p class="text-xs text-red" x-show="error" x-text="error"></p>
-      <p class="text-xs text-tertiary" x-show="message" x-text="message"></p>
-      <p class="text-sm text-secondary" x-show="!error && !sources.length && !episodes.length">All sources and episodes are healthy.</p>
-
-      <div x-show="sources.length" class="flex flex-col gap-2 mt-2">
-        <h3 class="text-xs font-medium text-secondary">Failing sources</h3>
-        <template x-for="s in sources" :key="s.id">
-          <div class="flex items-center justify-between gap-3 text-sm">
-            <span class="truncate" x-text="s.podcast_title"></span>
-            <span class="badge badge-red" style="flex-shrink:0;" :title="s.last_error || ''" x-text="sourceHealth(s)"></span>
-          </div>
-        </template>
-      </div>
-
-      <div x-show="episodes.length" class="flex flex-col gap-2 mt-4">
-        <h3 class="text-xs font-medium text-secondary">Failed episodes <span class="text-tertiary" x-text="'(' + countText + ')'"></span></h3>
-        <template x-for="ep in episodes" :key="ep.id">
-          <div class="flex items-start justify-between gap-3 text-sm">
-            <div style="min-width:0;">
-              <a :href="'/episodes/' + ep.id" class="truncate" style="display:block;" x-text="ep.title"></a>
-              <div class="text-xs text-tertiary" x-text="ep.podcast_title"></div>
-              <div class="text-xs text-red" x-show="ep.error_message" x-text="ep.error_message"></div>
-              <div class="text-xs text-tertiary" x-show="retryLabel(ep)" x-text="retryLabel(ep)"></div>
-              <span x-show="ep.queue_hold_at" class="badge badge-gray" title="Removed from the queue; not processed automatically until you process it">held</span>
-            </div>
-            <div style="flex-shrink:0;">
-              <button x-show="ep.status === 'error'" @click="retry(ep)" :disabled="busy" class="btn btn-sm">Retry</button>
-              <span x-show="ep.status === 'unavailable'" class="badge badge-gray"
-                    title="Audio is not available in Audiobookshelf yet; the next sync re-checks it.">Unavailable – rechecked on sync</span>
-            </div>
-          </div>
-        </template>
-      </div>
-    </div>
-
-    <!-- Costs -->
-    <div class="card" style="padding:20px;" x-data="costsPanel()">
-      <h2 class="section-title mb-3">Costs</h2>
-      <p class="badge badge-red mb-3" x-show="capped">Monthly budget reached: processing paused. Manually queued items must be queued again after the cap is raised.</p>
-      <p class="text-xs text-red" x-show="error" x-text="error"></p>
-      <p class="text-sm text-secondary mb-3" x-text="summary"></p>
-      <div class="flex flex-col gap-2">
-        <template x-for="m in months" :key="m.month">
-          <div class="text-sm">
-            <div class="flex justify-between gap-3">
-              <span x-text="m.month"></span>
-              <span x-text="usd(m.total)"></span>
-            </div>
-            <template x-for="p in m.by_podcast" :key="p.podcast_id">
-              <div class="flex justify-between gap-3 text-xs text-tertiary" style="padding-left:12px;">
-                <span class="truncate" x-text="p.title"></span>
-                <span x-text="usd(p.amount)"></span>
-              </div>
-            </template>
-          </div>
-        </template>
-      </div>
-      <div class="flex items-end gap-2 mt-4">
-        <div class="flex-1">
-          <label class="text-xs text-secondary">Monthly budget (USD, empty or 0 = no cap)</label>
-          <input type="text" inputmode="decimal" x-model="budget" class="input" placeholder="No cap">
-        </div>
-        <button @click="saveBudget()" class="btn btn-sm">Save</button>
-      </div>
-      <p class="text-xs text-tertiary mt-2">Episodes already running finish, so the cap can be exceeded by up to one episode per processing slot ("Episodes processed at the same time").</p>
-      <p class="text-xs text-tertiary" x-show="message" x-text="message"></p>
-    </div>
-
     <!-- Saved searches -->
     <div class="card" style="padding:20px;" x-data="savedSearchesPanel()">
       <h2 class="section-title mb-3">Saved searches</h2>
@@ -191,244 +245,6 @@
           <option value="auto">Auto</option>
         </select>
         <button @click="add()" class="btn btn-sm">Add</button>
-      </div>
-    </div>
-
-    <!-- OpenRouter -->
-    <div class="card" style="padding:20px;">
-      <h2 class="section-title mb-3">OpenRouter</h2>
-      <div class="flex flex-col gap-3">
-        <div>
-          <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">API Key</label>
-          <input type="password" x-model="apiKey" class="input" :placeholder="apiKeyHint ? '••••' + apiKeyHint.slice(-4) : 'sk-...'">
-        </div>
-        <div class="flex items-center gap-3">
-          <button @click="saveSettings()" :disabled="saving" class="btn btn-primary" x-text="saving ? 'Saving...' : 'Save & Load Models'"></button>
-          <span x-text="saveStatus" class="text-sm font-medium text-accent"></span>
-        </div>
-
-        <template x-if="modelsLoaded">
-          <div class="flex flex-col gap-3 mt-2">
-            <div>
-              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Transcription Model</label>
-              <select x-model="transcriptionModel" class="select w-full" style="border-radius:6px;">
-                <option value="">Select model...</option>
-                <optgroup label="Local">
-                  <option value="local-whisper">local-whisper (indbygget)</option>
-                  <option value="self-hosted-whisper">self-hosted-whisper (ekstern)</option>
-                </optgroup>
-                <optgroup label="OpenRouter Audio">
-                  <template x-for="m in models.chat_audio" :key="m">
-                    <option :value="m" x-text="m"></option>
-                  </template>
-                </optgroup>
-                <optgroup label="OpenRouter Transcription">
-                  <template x-for="m in models.transcription" :key="m">
-                    <option :value="m" x-text="m"></option>
-                  </template>
-                </optgroup>
-              </select>
-            </div>
-
-            <div>
-              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Episodes processed at the same time</label>
-              <select x-model="maxConcurrent" class="select w-full" style="border-radius:6px;">
-                <option value="">Default (server setting)</option>
-                <template x-for="n in [1, 2, 3, 4, 5, 6, 7, 8]" :key="n">
-                  <option :value="String(n)" x-text="n"></option>
-                </template>
-              </select>
-              <p class="text-xs text-secondary" style="margin-top:4px;">
-                Cloud transcription: more runs in parallel, cost per episode is unchanged. Each run uses CPU (ffmpeg), temporary disk (up to ~4 GB for long audiobooks) and memory. The monthly budget cap can be exceeded by up to one episode per slot.
-              </p>
-              <p class="text-xs" style="margin-top:4px;color:var(--danger);" x-show="['local-whisper', 'self-hosted-whisper'].includes(transcriptionModel) && Number(maxConcurrent) > 1">
-                Local Whisper usually gets slower per episode with more than 1 at a time.
-              </p>
-            </div>
-
-            <div>
-              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Summarization Model</label>
-              <select x-model="summarizationModel" class="select w-full" style="border-radius:6px;">
-                <option value="">Select model...</option>
-                <template x-for="m in models.chat" :key="m">
-                  <option :value="m" x-text="m"></option>
-                </template>
-              </select>
-            </div>
-
-            <div>
-              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Embedding Model</label>
-              <select x-model="embeddingModel" class="select w-full" style="border-radius:6px;">
-                <option value="">Select model...</option>
-                <template x-for="m in models.embedding" :key="m">
-                  <option :value="m" x-text="m"></option>
-                </template>
-              </select>
-              <p class="text-xs text-secondary" style="margin-top:4px;">
-                Changing this re-embeds every transcript chunk in the background. You'll be asked to confirm.
-              </p>
-            </div>
-
-            <div>
-              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Embedding Dimensions</label>
-              <select x-model="embeddingDimensions" class="select w-full" style="border-radius:6px;">
-                <option value="">Default (3072 for openai/text-embedding-3-large, else 2048)</option>
-                <option value="3072">3072</option>
-                <option value="2048">2048</option>
-              </select>
-              <p class="text-xs text-secondary" style="margin-top:4px;">
-                Existing chunks keep the size they were embedded with. Setting 2048 for openai/text-embedding-3-large no longer matches existing chunks until they are re-embedded.
-              </p>
-            </div>
-
-            <div>
-              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Embedding Query Prefix</label>
-              <textarea x-model="embeddingQueryPrefix" class="input w-full" rows="2" style="border-radius:6px;"></textarea>
-              <p class="text-xs text-secondary" style="margin-top:4px;">
-                Optional. Added in front of search queries only, never transcripts. For Qwen3 embeddings, e.g.: <code>Instruct: Given a podcast search query, retrieve relevant transcript passages</code> then a new line with <code>Query: </code>
-              </p>
-            </div>
-
-            <div>
-              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Rerank Model</label>
-              <input type="text" x-model="rerankModel" class="input w-full" placeholder="google/gemini-3.8-flash" style="border-radius:6px;">
-              <p class="text-xs text-secondary" style="margin-top:4px;">
-                Optional. An OpenRouter chat model that reorders the top 30 search results, e.g. google/gemini-3.8-flash. Leave empty to disable. Each search costs one model call.
-              </p>
-              <label class="text-xs text-secondary" style="display:flex;align-items:center;gap:6px;margin-top:6px;">
-                <input type="checkbox" x-model="rerankPortal">
-                Also rerank public portal searches
-              </label>
-              <p class="text-xs text-secondary" style="margin-top:4px;">
-                Each portal search makes one paid call. At most 2 run at a time; extra searches use the normal ranking.
-              </p>
-            </div>
-
-            <div>
-              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">
-                Semantic distance threshold
-                <span class="text-secondary" x-text="'(' + semanticThreshold + ')'"></span>
-              </label>
-              <input type="range" min="0.40" max="0.85" step="0.01" x-model.number="semanticThreshold" class="w-full">
-              <p class="text-xs text-secondary" style="margin-top:4px;">
-                Lower = stricter (fewer, more relevant hits). Sweet spot 0.60&ndash;0.70 for text-embedding-3-large. Default 0.65.
-              </p>
-            </div>
-
-            <div class="card" style="background:var(--bg-tertiary);padding:12px;border-radius:8px;">
-              <div class="text-sm font-medium" style="margin-bottom:6px;">Embedding cutover</div>
-              <div class="text-xs text-secondary" x-text="'Status: ' + reembedStatusLabel()"></div>
-              <template x-if="reembed.previous_model">
-                <div class="text-xs text-secondary" x-text="'Migrating from ' + reembed.previous_model + ' (' + reembed.previous_dimensions + ') — search reads both until done'"></div>
-              </template>
-              <template x-if="reembed.target_model">
-                <div class="text-xs text-secondary" x-text="'Target: ' + reembed.target_model + ' · progress ' + reembed.progress"></div>
-              </template>
-              <template x-if="reembed.eta_seconds !== null && reembed.eta_seconds !== undefined">
-                <div class="text-xs text-secondary" x-text="'ETA: ' + formatEta(reembed.eta_seconds)"></div>
-              </template>
-              <template x-if="reembed.cost_so_far !== null && reembed.cost_so_far !== undefined">
-                <div class="text-xs text-secondary" x-text="'Cost so far: $' + reembed.cost_so_far.toFixed(4)"></div>
-              </template>
-              <template x-if="reembed.status === 'paused'">
-                <div class="text-xs" style="color:var(--danger);">Paused: monthly budget reached. Resumes automatically when the budget allows, or resume now.</div>
-              </template>
-              <template x-if="reembed.status === 'error'">
-                <div class="text-xs" style="color:var(--danger);">Re-embed run failed. Check server logs, then resume.</div>
-              </template>
-              <template x-if="reembed.status === 'interrupted'">
-                <div class="text-xs" style="color:var(--danger);">The server restarted mid-run. Resume to continue.</div>
-              </template>
-              <template x-if="reembed.message">
-                <div class="text-xs" style="color:var(--danger);" x-text="reembed.message"></div>
-              </template>
-              <template x-if="reembed.vacuum && reembed.vacuum !== 'idle'">
-                <div class="text-xs text-secondary" x-text="'VACUUM ANALYZE: ' + reembed.vacuum"></div>
-              </template>
-              <div class="flex items-center gap-3" style="margin-top:8px;">
-                <template x-if="['running', 'paused', 'interrupted', 'error'].includes(reembed.status)">
-                  <button @click="cancelReembed()" class="btn btn-secondary">Cancel</button>
-                </template>
-                <template x-if="reembed.status !== 'running'">
-                  <button @click="startReembed()" class="btn btn-secondary" x-text="reembed.status === 'idle' ? 'Re-embed now' : 'Resume'"></button>
-                </template>
-                <template x-if="reembed.status === 'idle' && !reembed.previous_model">
-                  <button @click="finishCutover()" class="btn btn-secondary">Finish cutover</button>
-                </template>
-              </div>
-              <div class="text-xs text-secondary" style="margin-top:4px;" x-text="cutoverMessage"></div>
-            </div>
-
-            <div>
-              <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Self-hosted Whisper URL</label>
-              <input type="text" x-model="selfHostedUrl" class="input" placeholder="http://192.168.1.100:9000">
-            </div>
-
-            <div class="flex items-center gap-3">
-              <button @click="saveModels()" class="btn btn-primary">Save Model Choices</button>
-              <span x-text="modelSaveStatus" class="text-sm font-medium text-accent"></span>
-            </div>
-          </div>
-        </template>
-
-        <template x-if="!modelsLoaded && modelsLoading">
-          <div class="flex items-center gap-3 text-sm text-secondary mt-2">
-            <div class="spinner"></div> Loading models...
-          </div>
-        </template>
-
-        <p x-show="loadError" x-text="loadError" class="text-sm text-red mt-2"></p>
-      </div>
-    </div>
-
-    <!-- Data Quality -->
-    <div class="card" style="padding:20px;max-width:720px;">
-      <h2 class="section-title mb-3">Data Quality &mdash; Transcription Completeness</h2>
-      <div x-show="qualityLoading" class="flex items-center gap-2 text-sm text-secondary">
-        <div class="spinner"></div> Loading&hellip;
-      </div>
-      <template x-if="!qualityLoading && qualityStats.length > 0">
-        <div style="overflow-x:auto;">
-          <table style="width:100%;border-collapse:collapse;font-size:0.8125rem;">
-            <thead>
-              <tr style="border-bottom:1px solid var(--border-subtle);color:var(--text-secondary);">
-                <th style="text-align:left;padding:4px 8px 6px 0;">Podcast</th>
-                <th style="text-align:right;padding:4px 8px 6px;">Transcribed</th>
-                <th style="text-align:right;padding:4px 8px 6px;">Avg WPM</th>
-                <th style="text-align:right;padding:4px 8px 6px;">Below 80 wpm</th>
-                <th style="text-align:right;padding:4px 8px 6px;">Below 120 wpm</th>
-                <th style="padding:4px 0 6px 8px;"></th>
-              </tr>
-            </thead>
-            <tbody>
-              <template x-for="row in qualityStats" :key="row.podcast_id">
-                <tr style="border-bottom:1px solid var(--border-subtle);">
-                  <td style="padding:5px 8px 5px 0;font-weight:500;" x-text="row.podcast_title"></td>
-                  <td style="text-align:right;padding:5px 8px;color:var(--text-secondary);" x-text="row.transcribed.toLocaleString()"></td>
-                  <td style="text-align:right;padding:5px 8px;"
-                      :style="row.avg_wpm < 80 ? 'color:#f87171;font-weight:600;' : row.avg_wpm < 120 ? 'color:#fbbf24;font-weight:600;' : 'color:var(--text-accent);'"
-                      x-text="row.avg_wpm !== null ? row.avg_wpm + ' wpm' : '—'"></td>
-                  <td style="text-align:right;padding:5px 8px;"
-                      :style="row.below_80_pct > 40 ? 'color:#f87171;' : 'color:var(--text-secondary);'"
-                      x-text="row.below_80 + ' (' + row.below_80_pct + '%)'"></td>
-                  <td style="text-align:right;padding:5px 8px;"
-                      :style="row.below_120_pct > 30 ? 'color:#fbbf24;' : 'color:var(--text-secondary);'"
-                      x-text="row.below_120 + ' (' + row.below_120_pct + '%)'"></td>
-                  <td style="padding:5px 0 5px 8px;">
-                    <a :href="'/podcasts/' + row.podcast_id" class="btn btn-ghost btn-sm" style="font-size:0.75rem;">Manage</a>
-                  </td>
-                </tr>
-              </template>
-            </tbody>
-          </table>
-          <p class="text-xs text-secondary" style="margin-top:8px;">
-            WPM proxy: <code>word_count / (duration_min)</code>. Below 120&nbsp;wpm suggests a truncated transcript.
-            Click <strong>Manage</strong> &rarr; <strong>Truncated</strong> tab to bulk reset.
-          </p>
-        </div>
-      </template>
-      <div x-show="!qualityLoading && qualityStats.length === 0" class="text-sm text-secondary">
-        No transcribed episodes found.
       </div>
     </div>
 
@@ -519,453 +335,34 @@
         </template>
       </div>
     </div>
-  </div>
 
-  <template x-if="confirm.open">
-    <div style="position:fixed;inset:0;background:rgba(0,0,0,0.5);display:flex;align-items:center;justify-content:center;z-index:50;">
-      <div class="card" style="background:var(--bg-primary);max-width:480px;padding:24px;border-radius:12px;">
-        <h3 class="text-lg font-semibold" style="margin-bottom:8px;">Re-embed all transcripts?</h3>
-        <p class="text-sm text-secondary" style="margin-bottom:12px;">
-          Re-embedding under <span class="font-medium" x-text="confirm.target"></span> covers
-          <span class="font-medium" x-text="confirm.chunks"></span> chunks across
-          <span class="font-medium" x-text="confirm.episodes"></span> episodes
-          (<span x-text="confirm.tokens"></span> tokens, est. cost
-          <span class="font-medium" x-text="confirm.cost === null ? 'unknown' : '$' + confirm.cost.toFixed(4)"></span>).
-          Runs in the background, most recent episodes first; search keeps finding old episodes meanwhile.
-        </p>
-        <template x-if="confirm.exceedsBudget">
-          <p class="text-sm" style="color:var(--danger);margin-bottom:12px;" x-text="'Exceeds the remaining monthly budget ($' + confirm.budgetRemaining.toFixed(2) + '): the run will pause at the cap.'"></p>
-        </template>
-        <div class="flex items-center gap-3" style="justify-content:flex-end;">
-          <button @click="cancelConfirm()" class="btn btn-secondary">Cancel</button>
-          <button @click="confirmReembed()" class="btn btn-primary">Re-embed</button>
+    <!-- Authentication (main site) -->
+    <div class="card" style="padding:20px;">
+      <h2 class="section-title mb-3">Authentication</h2>
+      <div class="flex flex-col gap-3">
+        <label class="flex items-center gap-3 text-sm cursor-pointer">
+          <input type="checkbox" x-model="auth.enabled" class="checkbox">
+          <span class="font-medium">Require login for this admin site</span>
+        </label>
+        <div>
+          <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Username</label>
+          <input type="text" x-model="auth.username" class="input" placeholder="admin">
+        </div>
+        <div>
+          <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Password</label>
+          <input type="password" x-model="auth.password" class="input" :placeholder="auth.hasPassword ? '•••• (unchanged)' : 'Set a password'">
+        </div>
+        <div class="flex items-center gap-3">
+          <button @click="saveAuth()" :disabled="auth.saving" class="btn btn-primary" x-text="auth.saving ? 'Saving...' : 'Save'"></button>
+          <span x-text="auth.status" class="text-sm font-medium" :class="auth.ok ? 'text-accent' : 'text-red'"></span>
         </div>
       </div>
     </div>
-  </template>
+  </div>
+
+  {% include "_reembed_confirm.html" %}
 </div>
 
 <script src="/static/js/sync.js"></script>
-<script>
-function savedSearchesPanel() {
-  return {
-    items: [], query: '', mode: 'fts', error: '',
-    async init() { await this.load(); },
-    async load() {
-      const r = await fetch('/api/saved-searches');
-      this.items = r.ok ? await r.json() : [];
-    },
-    async add() {
-      this.error = '';
-      const r = await fetch('/api/saved-searches', { method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ query: this.query, mode: this.mode }) });
-      if (!r.ok) { this.error = 'Could not save (empty query, over 500 characters, or 50 searches already).'; return; }
-      this.query = ''; await this.load();
-    },
-    async remove(s) { await fetch('/api/saved-searches/' + s.id, { method: 'DELETE' }); await this.load(); },
-  };
-}
-
-function costsPanel() {
-  return {
-    months: [], thisMonth: 0, cap: null, capped: false, budget: '', error: '', message: '',
-    usd(v) { return '$' + Number(v || 0).toFixed(2); },
-    get summary() {
-      return 'This month: ' + this.usd(this.thisMonth) + (this.cap ? ' of ' + this.usd(this.cap) : ' (no cap)');
-    },
-    async init() { await this.load(); this.budget = this.cap ? String(this.cap) : ''; },
-    async load() {
-      this.error = '';
-      try {
-        const r = await fetch('/api/costs?months=6');
-        if (!r.ok) throw new Error('HTTP');
-        const data = await r.json();
-        this.months = data.months; this.thisMonth = data.this_month; this.cap = data.cap; this.capped = data.capped;
-      } catch (err) {
-        this.error = 'Could not load costs.';
-      }
-    },
-    async saveBudget() {
-      const r = await fetch('/api/settings', { method: 'PUT', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ monthly_budget_usd: this.budget.trim() }) });
-      this.message = r.ok ? 'Saved' : 'Budget must be a non-negative number';
-      if (r.ok) await this.load();
-    },
-  };
-}
-
-function portalManager() {
-  return {
-    showForm: false, editing: null, portals: [], podcasts: [],
-    form: { title: '', port: 9001, description: '', podcast_ids: [], background_image: '', secondary_image: '', enabled: true, auth_enabled: false, auth_username: '', auth_password: '' },
-
-    async loadPortals() {
-      const [pr, pdr] = await Promise.all([fetch('/api/portals'), fetch('/api/podcasts')]);
-      this.portals = await pr.json();
-      this.podcasts = (await pdr.json()).filter(p => p.media_type !== 'ebook' && p.ready_count > 0);
-    },
-
-    togglePodcast(id) {
-      const idx = this.form.podcast_ids.indexOf(id);
-      if (idx > -1) this.form.podcast_ids.splice(idx, 1);
-      else this.form.podcast_ids.push(id);
-    },
-
-    editPortal(p) {
-      this.editing = p.id;
-      this.form = {
-        title: p.title, port: p.port, description: p.description || '',
-        podcast_ids: [...(p.podcast_ids || [])],
-        background_image: p.background_image || '',
-        secondary_image: p.secondary_image || '',
-        enabled: p.enabled || false,
-        auth_enabled: p.auth_enabled || false,
-        auth_username: p.auth_username || '',
-        auth_password: '',
-      };
-      this.showForm = true;
-    },
-
-    async createPortal() {
-      const r = await fetch('/api/portals', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(this.form) });
-      if (r.ok) {
-        const data = await r.json();
-        if (this.form.background_image || this.form.secondary_image) {
-          await this._uploadImages(data.id);
-        }
-      }
-      this.showForm = false; this.form = { title: '', port: 9001, description: '', podcast_ids: [], background_image: '', secondary_image: '', enabled: true, auth_enabled: false, auth_username: '', auth_password: '' };
-      await this.loadPortals();
-    },
-
-    async updatePortal() {
-      const r = await fetch('/api/portals/' + this.editing, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(this.form) });
-      if (!r.ok) { const err = await r.json().catch(() => ({})); alert('Update failed: ' + (err.detail || r.status)); return; }
-      if (r.ok && (this.form.background_image || this.form.secondary_image)) {
-        await this._uploadImages(this.editing);
-      }
-      this.showForm = false; this.editing = null;
-      this.form = { title: '', port: 9001, description: '', podcast_ids: [], background_image: '', secondary_image: '', enabled: true, auth_enabled: false, auth_username: '', auth_password: '' };
-      await this.loadPortals();
-    },
-
-    async _uploadImages(portalId) {
-      for (const type of ['background', 'secondary']) {
-        const url = this.form[type + '_image'];
-        if (url && (url.startsWith('http://') || url.startsWith('https://'))) {
-          const blob = await fetch(url).then(r => r.blob()).catch(() => null);
-          if (blob) {
-            const fd = new FormData();
-            fd.append('file', blob, type + '.jpg');
-            await fetch('/api/portals/' + portalId + '/upload-image?image_type=' + type, { method: 'POST', body: fd });
-          }
-        }
-      }
-    },
-
-    async togglePortal(p) { await fetch('/api/portals/' + p.id + '/' + (p.running ? 'stop' : 'start'), { method: 'POST' }); await this.loadPortals(); },
-    async toggleBoot(p) {
-      await fetch('/api/portals/' + p.id, { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({enabled: !p.enabled}) });
-      p.enabled = !p.enabled;
-    },
-    async deletePortal(p) { await fetch('/api/portals/' + p.id, { method: 'DELETE' }); await this.loadPortals(); },
-  };
-}
-
-function adminView() {
-  return {
-    apiKey: '', transcriptionModel: '', summarizationModel: '', embeddingModel: '', embeddingDimensions: '', embeddingQueryPrefix: '', selfHostedUrl: '', rerankModel: '', rerankPortal: false,
-    notify: { url: '', hint: '', onReady: false, busy: false, status: '', ok: false },
-    absUrl: '', absApiKey: '', apiKeySet: false, apiKeyHint: '', absApiKeyHint: '', absStatus: '', absOk: false, savingAbs: false,
-    saveStatus: '', modelSaveStatus: '', saving: false,
-    models: { transcription: [], chat: [], embedding: [] }, modelsLoaded: false, modelsLoading: false, loadError: '',
-    semanticThreshold: 0.65,
-    maxConcurrent: '',
-    auth: { enabled: false, username: '', password: '', hasPassword: false, saving: false, status: '', ok: false },
-    _initialEmbeddingModel: '',
-    _initialThreshold: 0.40,
-    reembed: { status: 'idle', progress: '0/0', target_model: '', eta_seconds: null, cost_so_far: null, previous_model: null, previous_dimensions: null },
-    confirm: { open: false, action: 'save', target: '', chunks: 0, episodes: 0, tokens: 0, cost: null, budgetRemaining: null, exceedsBudget: false },
-    cutoverMessage: '',
-    _initialEmbeddingDimensions: '',
-    _statusTimer: null,
-    qualityStats: [], qualityLoading: false,
-
-    async loadSettings() {
-      const r = await fetch('/api/settings');
-      const data = await r.json();
-      const orKey = data.openrouter_api_key || {};
-      this.apiKey = '';
-      this.apiKeySet = !!orKey.is_set;
-      this.apiKeyHint = orKey.hint || '';
-      this.selfHostedUrl = data.self_hosted_whisper_url || '';
-      this.absUrl = data.abs_url || '';
-      this.absApiKey = '';
-      this.absApiKeyHint = (data.abs_api_key || {}).hint || '';
-      this.notify.url = '';
-      this.notify.hint = (data.notify_url || {}).hint || '';
-      this.notify.onReady = data.notify_on_ready === 'true';
-
-      if (this.apiKeySet) {
-        await this.fetchModels();
-        await this.$nextTick();
-      }
-
-      this.transcriptionModel = data.transcription_model || '';
-      this.summarizationModel = data.summarization_model || '';
-      this.embeddingModel = data.embedding_model || '';
-      this.rerankModel = data.rerank_model || '';
-      this.embeddingDimensions = data.embedding_dimensions || '';
-      this.embeddingQueryPrefix = data.embedding_query_prefix || '';
-      this.rerankPortal = data.rerank_portal === 'true';
-      this.maxConcurrent = data.max_concurrent_processing || '';
-      this._initialEmbeddingModel = this.embeddingModel;
-      this._initialEmbeddingDimensions = this.embeddingDimensions;
-
-      const threshold = parseFloat(data.semantic_distance_threshold);
-      if (!isNaN(threshold)) this.semanticThreshold = threshold;
-      this._initialThreshold = this.semanticThreshold;
-
-      try {
-        const ar = await fetch('/api/settings/auth');
-        if (ar.ok) {
-          const adata = await ar.json();
-          this.auth.enabled = !!adata.enabled;
-          this.auth.username = adata.username || '';
-          this.auth.hasPassword = !!adata.username;
-        }
-      } catch (e) { /* ignore */ }
-
-      await this.refreshReembedStatus();
-      this.loadQualityStats();  // fire-and-forget: loads data quality card
-    },
-
-    async loadQualityStats() {
-      this.qualityLoading = true;
-      try {
-        const r = await fetch('/api/episodes/quality-stats');
-        if (r.ok) this.qualityStats = await r.json();
-      } catch (e) { /* non-fatal */ }
-      this.qualityLoading = false;
-    },
-
-    async saveAuth() {
-      this.auth.saving = true; this.auth.status = ''; this.auth.ok = false;
-      const body = { enabled: this.auth.enabled, username: this.auth.username };
-      if (this.auth.password) body.password = this.auth.password;
-      const r = await fetch('/api/settings/auth', {
-        method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
-      });
-      if (r.ok) {
-        this.auth.ok = true; this.auth.status = 'Saved!';
-        this.auth.password = '';
-        this.auth.hasPassword = this.auth.hasPassword || !!this.auth.username;
-        setTimeout(() => this.auth.status = '', 2000);
-      } else {
-        let detail = 'Error saving';
-        try { detail = (await r.json()).detail || detail; } catch (e) {}
-        this.auth.status = detail;
-      }
-      this.auth.saving = false;
-    },
-
-    async saveNotify() {
-      this.notify.busy = true; this.notify.status = ''; this.notify.ok = false;
-      const body = { notify_on_ready: this.notify.onReady ? 'true' : 'false' };
-      if (this.notify.url) body.notify_url = this.notify.url;
-      const r = await fetch('/api/settings', { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
-      if (r.ok) {
-        this.notify.ok = true; this.notify.status = 'Saved!';
-        if (this.notify.url) { this.notify.hint = this.notify.url.length >= 8 ? '…' + this.notify.url.slice(-4) : ''; this.notify.url = ''; }
-      } else { this.notify.status = 'Error saving'; }
-      this.notify.busy = false;
-    },
-
-    async testNotify() {
-      this.notify.busy = true; this.notify.status = ''; this.notify.ok = false;
-      try {
-        const r = await fetch('/api/settings/notify/test', { method: 'POST' }); const data = await r.json();
-        if (data.ok) { this.notify.status = 'Test sent'; this.notify.ok = true; }
-        else { this.notify.status = 'Error: ' + (data.error || 'Unknown'); }
-      } catch (e) { this.notify.status = 'Request failed'; }
-      this.notify.busy = false;
-    },
-
-    async saveAndTestAbs() {
-      this.savingAbs = true; this.absStatus = ''; this.absOk = false;
-      const body = {};
-      if (this.absUrl) body.abs_url = this.absUrl;
-      if (this.absApiKey) body.abs_api_key = this.absApiKey;
-      await fetch('/api/settings', { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
-      try {
-        const r = await fetch('/api/settings/abs/test'); const data = await r.json();
-        if (data.ok) { this.absStatus = 'Connection OK'; this.absOk = true; }
-        else { this.absStatus = 'Error: ' + (data.error || 'Unknown'); }
-      } catch (e) { this.absStatus = 'Request failed'; }
-      this.savingAbs = false;
-    },
-
-    async saveSettings() {
-      this.saving = true; this.saveStatus = ''; this.loadError = '';
-      const body = {};
-      if (this.apiKey) body.openrouter_api_key = this.apiKey;
-      if (this.selfHostedUrl) body.self_hosted_whisper_url = this.selfHostedUrl;
-      const r = await fetch('/api/settings', { method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
-      if (r.ok) { this.saveStatus = 'Saved!'; await this.fetchModels(); setTimeout(() => this.saveStatus = '', 2000); }
-      else { this.saveStatus = 'Error saving'; }
-      this.saving = false;
-    },
-
-    async fetchModels() {
-      this.modelsLoading = true; this.loadError = '';
-      try {
-        const r = await fetch('/api/settings/models');
-        if (!r.ok) throw new Error('Failed to load models');
-        this.models = await r.json(); this.modelsLoaded = true;
-      } catch (e) { this.loadError = 'Could not load models. Is your API key valid?'; }
-      this.modelsLoading = false;
-    },
-
-    async saveModels() {
-      const embeddingChanged =
-        (this.embeddingModel && this.embeddingModel !== this._initialEmbeddingModel) ||
-        this.embeddingDimensions !== this._initialEmbeddingDimensions;
-
-      if (embeddingChanged) {
-        await this.openEstimate('save', this.embeddingModel, this.embeddingDimensions);
-        return;
-      }
-
-      await this._writeModels();
-    },
-
-    async openEstimate(action, model, dimensions) {
-      const params = new URLSearchParams();
-      if (model) params.set('target_model', model);
-      if (dimensions) params.set('dimensions', dimensions);
-      try {
-        const r = await fetch('/api/settings/reembed/estimate?' + params.toString());
-        if (!r.ok) throw new Error('estimate failed');
-        const est = await r.json();
-        this.confirm = {
-          open: true,
-          action,
-          target: est.target_model + ' (' + est.target_dimensions + ')',
-          chunks: est.chunks || 0,
-          episodes: est.episodes || 0,
-          tokens: est.estimated_tokens || 0,
-          cost: est.estimated_cost,
-          budgetRemaining: est.budget_remaining,
-          exceedsBudget: !!est.exceeds_budget,
-        };
-      } catch (e) {
-        this.modelSaveStatus = 'Could not estimate re-embed scope.';
-        this.cutoverMessage = 'Could not estimate re-embed scope.';
-      }
-    },
-
-    async startReembed() {
-      await this.openEstimate('start', '', '');
-    },
-
-    async finishCutover() {
-      this.cutoverMessage = 'Finishing…';
-      try {
-        const r = await fetch('/api/settings/reembed/finish', { method: 'POST' });
-        const data = await r.json();
-        this.cutoverMessage = r.ok
-          ? (data.legacy_3072_index ? 'The 3072 index is kept (still in use).' : 'Legacy 3072 index dropped.') + ' VACUUM runs in the background.'
-          : (data.detail || 'Finish failed');
-        await this.refreshReembedStatus();
-      } catch (e) { this.cutoverMessage = 'Finish failed'; }
-    },
-
-    reembedStatusLabel() {
-      return { idle: 'idle', running: 'running', paused: 'paused (budget)', interrupted: 'interrupted (restart)', error: 'error' }[this.reembed.status] || this.reembed.status;
-    },
-
-    formatEta(seconds) {
-      if (seconds < 60) return seconds + ' s';
-      if (seconds < 3600) return Math.round(seconds / 60) + ' min';
-      return (seconds / 3600).toFixed(1) + ' h';
-    },
-
-    async _writeModels() {
-      const body = {};
-      if (this.transcriptionModel) body.transcription_model = this.transcriptionModel;
-      if (this.summarizationModel) body.summarization_model = this.summarizationModel;
-      if (this.embeddingModel) body.embedding_model = this.embeddingModel;
-      if (this.selfHostedUrl) body.self_hosted_whisper_url = this.selfHostedUrl;
-      body.semantic_distance_threshold = String(this.semanticThreshold);
-      body.rerank_model = this.rerankModel.trim();
-      body.embedding_dimensions = this.embeddingDimensions;
-      body.embedding_query_prefix = this.embeddingQueryPrefix;
-      body.rerank_portal = this.rerankPortal ? 'true' : 'false';
-      body.max_concurrent_processing = this.maxConcurrent;
-      const r = await fetch('/api/settings', {
-        method: 'PUT',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(body),
-      });
-      if (r.status === 409) {
-        this.modelSaveStatus = (await r.json()).detail;
-      } else if (r.ok) {
-        this.modelSaveStatus = 'Saved!';
-        setTimeout(() => this.modelSaveStatus = '', 2000);
-        this._initialEmbeddingModel = this.embeddingModel;
-        this._initialEmbeddingDimensions = this.embeddingDimensions;
-        this._initialThreshold = this.semanticThreshold;
-        await this.refreshReembedStatus();
-      } else {
-        this.modelSaveStatus = 'Error saving';
-      }
-    },
-
-    async confirmReembed() {
-      this.confirm.open = false;
-      if (this.confirm.action === 'start') {
-        try {
-          const r = await fetch('/api/settings/reembed/start', { method: 'POST' });
-          const data = await r.json();
-          this.cutoverMessage = r.ok
-            ? (data.started ? 'Re-embed started.' : 'A re-embed is already running.')
-            : (data.detail || 'Could not start');
-        } catch (e) { this.cutoverMessage = 'Could not start'; }
-        await this.refreshReembedStatus();
-        return;
-      }
-      await this._writeModels();
-    },
-
-    cancelConfirm() {
-      this.confirm.open = false;
-      if (this.confirm.action === 'save') {
-        this.embeddingModel = this._initialEmbeddingModel;
-        this.embeddingDimensions = this._initialEmbeddingDimensions;
-      }
-    },
-
-    async cancelReembed() {
-      await fetch('/api/settings/reembed/cancel', { method: 'POST' });
-      await this.refreshReembedStatus();
-    },
-
-    async refreshReembedStatus() {
-      try {
-        const r = await fetch('/api/settings/reembed/status');
-        if (!r.ok) return;
-        this.reembed = await r.json();
-      } catch (e) { /* ignore */ }
-
-      if (this._statusTimer) {
-        clearTimeout(this._statusTimer);
-        this._statusTimer = null;
-      }
-      if (this.reembed.status === 'running' || this.reembed.vacuum === 'running') {
-        this._statusTimer = setTimeout(() => this.refreshReembedStatus(), 3000);
-      }
-    },
-  };
-}
-</script>
+<script src="/static/js/admin.js"></script>
 {% endblock %}
