@@ -151,3 +151,46 @@ async def test_embed_omits_dimensions_when_none():
     finally:
         patcher.stop()
         await client.close()
+
+
+def _resp(status: int, body: dict | None = None, headers: dict | None = None):
+    import httpx
+
+    request = httpx.Request("POST", "https://openrouter.ai/api/v1/embeddings")
+    return httpx.Response(status, json=body or {}, headers=headers or {}, request=request)
+
+
+@pytest.mark.asyncio
+async def test_embed_batch_retries_rate_limit_then_succeeds():
+    ok = {"data": [{"index": 0, "embedding": [1.0]}], "usage": {"cost": 0.01}}
+    async with OpenRouterClient(api_key="k") as client:
+        client._http.post = AsyncMock(
+            side_effect=[_resp(429, headers={"Retry-After": "2"}), _resp(503), _resp(200, ok)]
+        )
+        with patch("app.services.openrouter.asyncio.sleep", new=AsyncMock()) as sleep:
+            assert await client.embed_batch_with_cost("m", ["a"]) == ([[1.0]], 0.01)
+    assert client._http.post.await_count == 3
+    assert sleep.await_args_list[0].args[0] == 2  # honours Retry-After
+
+
+@pytest.mark.asyncio
+async def test_embed_batch_gives_up_after_repeated_rate_limits():
+    import httpx
+
+    async with OpenRouterClient(api_key="k") as client:
+        client._http.post = AsyncMock(return_value=_resp(429))
+        with patch("app.services.openrouter.asyncio.sleep", new=AsyncMock()):
+            with pytest.raises(httpx.HTTPStatusError):
+                await client.embed_batch_with_cost("m", ["a"])
+    assert client._http.post.await_count == 6
+
+
+@pytest.mark.asyncio
+async def test_embed_batch_does_not_retry_client_errors():
+    import httpx
+
+    async with OpenRouterClient(api_key="k") as client:
+        client._http.post = AsyncMock(return_value=_resp(400))
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.embed_batch_with_cost("m", ["a"])
+    assert client._http.post.await_count == 1

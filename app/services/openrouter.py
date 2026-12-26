@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 from pathlib import Path
@@ -34,6 +35,21 @@ async def get_api_key(session: AsyncSession | None = None) -> str:
     return key
 
 
+RETRY_ATTEMPTS = 6
+RETRY_STATUSES = {429, 500, 502, 503, 504}
+MAX_RETRY_DELAY = 60.0
+
+
+def _retry_delay(response: httpx.Response | None, attempt: int) -> float:
+    """Retry-After (seconds) when given, else exponential backoff: 2, 4, 8, 16, 32 s."""
+    if response is not None:
+        try:
+            return min(max(float(response.headers.get("Retry-After", "")), 0.0), MAX_RETRY_DELAY)
+        except ValueError:
+            pass
+    return min(2.0 ** (attempt + 1), MAX_RETRY_DELAY)
+
+
 class OpenRouterClient:
     def __init__(self, api_key: str | None = None):
         self.base_url = settings.openrouter_base_url
@@ -62,6 +78,24 @@ class OpenRouterClient:
         )
         response.raise_for_status()
         return response.json()
+
+    async def _post_with_retry(self, path: str, json: dict) -> dict:
+        """POST, retrying rate limits and transient server errors with backoff."""
+        for attempt in range(RETRY_ATTEMPTS):
+            try:
+                return await self._post(path, json)
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code not in RETRY_STATUSES or attempt == RETRY_ATTEMPTS - 1:
+                    raise
+                delay = _retry_delay(e.response, attempt)
+                logger.warning("OpenRouter %s returned %d; retrying in %.0fs", path, e.response.status_code, delay)
+            except httpx.TransportError as e:
+                if attempt == RETRY_ATTEMPTS - 1:
+                    raise
+                delay = _retry_delay(None, attempt)
+                logger.warning("OpenRouter %s failed (%r); retrying in %.0fs", path, e, delay)
+            await asyncio.sleep(delay)
+        raise AssertionError("unreachable")
 
     async def prompt_price(self, model: str) -> float | None:
         """USD per input token from OpenRouter's model listings, or None when not listed."""
@@ -333,7 +367,7 @@ class OpenRouterClient:
         payload: dict = {"model": model, "input": texts}
         if dimensions is not None:
             payload["dimensions"] = dimensions
-        result = await self._post("embeddings", payload)
+        result = await self._post_with_retry("embeddings", payload)
         # `or []` guards against an explicit null in the API response
         data = result.get("data") or []
         if not data:

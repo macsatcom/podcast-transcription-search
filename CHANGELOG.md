@@ -53,6 +53,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- **Re-embed survives rate limits** — embedding requests retry 429 and
+  transient 5xx/network errors with backoff (honouring `Retry-After`) instead of
+  stopping the whole run on the first refusal.
 - **Postgres image updates** — a collation version mismatch after a `pgvector`
   image update is repaired automatically at startup (text indexes rebuilt,
   version recorded); no manual database commands needed.
