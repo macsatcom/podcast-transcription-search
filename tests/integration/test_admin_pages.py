@@ -4,6 +4,7 @@ async def test_status_page_has_usage_sections(client):
     for marker in (
         "costsPanel()",
         "healthPanel()",
+        "syncAll()",
         "qualityStats",
         "reembed.message",
         "confirmReembed()",
@@ -18,7 +19,7 @@ async def test_settings_page_has_no_usage_sections(client):
     assert "saveModels()" in r.text
     assert 'href="/admin/status"' in r.text
     assert "/static/js/admin.js" in r.text
-    for marker in ("costsPanel()", "healthPanel()", "qualityStats"):
+    for marker in ("costsPanel()", "healthPanel()", "syncAll()", "qualityStats"):
         assert marker not in r.text, marker
 
 

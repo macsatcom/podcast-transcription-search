@@ -36,7 +36,7 @@ All notable changes to this project are documented here. The format is based on
 
 - **Admin split into Settings and Status** — Settings holds configuration
   (OpenRouter split into Models, Search and Processing); the new Status page
-  (`/admin/status`) shows costs and budget, re-embed progress, health and data
+  (`/admin/status`) shows costs and budget, re-embed progress, sources, health and data
   quality.
 - **Search ordering** — in auto mode, results are ranked by RRF instead of
   raw scores. Reranking is skipped once the monthly budget is reached.
