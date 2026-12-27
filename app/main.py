@@ -18,6 +18,7 @@ from app.models.portal import Portal
 from app.portal_manager import portal_manager
 from app.routers import (
     api_abs,
+    api_backup,
     api_costs,
     api_episodes,
     api_insights,
@@ -192,6 +193,7 @@ app.include_router(api_episodes.router)
 app.include_router(api_queue.router)
 app.include_router(api_search.router)
 app.include_router(api_settings.router)
+app.include_router(api_backup.router)
 app.include_router(api_costs.router)
 app.include_router(api_saved_searches.router)
 app.include_router(api_sync.router)

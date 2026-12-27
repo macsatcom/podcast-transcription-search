@@ -35,6 +35,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: PostgreSQL 16 client (backup tests)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
         with:

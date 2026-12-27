@@ -334,6 +334,33 @@
         </div>
       </div>
     </div>
+
+    <!-- Backup -->
+    <div class="card" style="padding:20px;" x-data="backupPanel()">
+      <h2 class="section-title mb-3">Backup</h2>
+      <div class="flex flex-col gap-3">
+        <div>
+          <a href="/api/backup/download" class="btn btn-primary" @click="downloading = true; setTimeout(() => downloading = false, 8000)">Download backup</a>
+          <p class="text-xs text-secondary" style="margin-top:6px;">
+            The whole database in one file (about 1 GB). It takes a minute or two before the download starts.
+          </p>
+        </div>
+        <div style="border-top:1px solid var(--border-subtle);padding-top:12px;">
+          <label class="text-xs font-medium text-secondary" style="display:block;margin-bottom:4px;">Restore from file</label>
+          <input type="file" accept=".dump" class="input" x-ref="file" @change="fileName = $refs.file.files[0]?.name || ''">
+          <p class="text-xs" style="margin-top:6px;color:var(--danger);">
+            Replaces the whole database with the backup. Everything added since the backup is lost.
+          </p>
+          <label class="text-xs font-medium text-secondary" style="display:block;margin:8px 0 4px;">Type RESTORE to confirm</label>
+          <input type="text" x-model="confirmText" class="input" placeholder="RESTORE" autocomplete="off">
+          <div class="flex items-center gap-3" style="margin-top:8px;">
+            <button @click="restoreBackup()" :disabled="busy || !fileName || confirmText !== 'RESTORE'" class="btn btn-primary"
+                    x-text="busy ? 'Restoring… keep this page open' : 'Restore'"></button>
+            <span class="text-sm font-medium" :class="ok ? 'text-accent' : 'text-red'" x-text="status"></span>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   {% include "_reembed_confirm.html" %}

@@ -422,3 +422,29 @@ function adminView() {
     },
   };
 }
+
+function backupPanel() {
+  return {
+    downloading: false, busy: false, fileName: '', confirmText: '', status: '', ok: false,
+
+    async restoreBackup() {
+      const file = this.$refs.file.files[0];
+      if (!file || this.confirmText !== 'RESTORE') return;
+      this.busy = true; this.status = ''; this.ok = false;
+      const form = new FormData();
+      form.append('file', file);
+      form.append('confirm', this.confirmText);
+      try {
+        const r = await fetch('/api/backup/restore', { method: 'POST', body: form });
+        const data = await r.json().catch(() => ({}));
+        if (r.ok) {
+          this.ok = true; this.status = 'Restored. Reloading…';
+          setTimeout(() => window.location.reload(), 1500);
+        } else {
+          this.status = data.detail || ('Restore failed (' + r.status + ')');
+        }
+      } catch (e) { this.status = 'Restore failed: ' + e; }
+      this.busy = false;
+    },
+  };
+}

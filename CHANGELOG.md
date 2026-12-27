@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- **Backup and restore** — Settings → Backup downloads the whole database as one
+  file (pg_dump custom format) and restores it from an uploaded file (type
+  RESTORE). The file is validated first, a backup from a newer app is refused,
+  and the restore is one transaction: on failure nothing changes. Older backups
+  are upgraded to the current schema after restoring.
 - **Reset failed episodes** — the Queue page has Reset per failed episode and
   Reset all failed; they go back to new and are held until processed manually.
 - **Repair tools** — `POST /api/episodes/reset-batch` (reset many, held) and

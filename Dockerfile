@@ -6,7 +6,12 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 FROM python:3.12-slim
-RUN apt-get update -qq && apt-get install -y -qq ffmpeg && rm -rf /var/lib/apt/lists/*
+# postgresql-client-16 (pg_dump/pg_restore for backups) must match the postgres 16 server.
+RUN apt-get update -qq \
+    && apt-get install -y -qq ffmpeg postgresql-common \
+    && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y \
+    && apt-get install -y -qq postgresql-client-16 \
+    && rm -rf /var/lib/apt/lists/*
 RUN adduser --disabled-password --gecos "" appuser
 WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
